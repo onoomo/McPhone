@@ -1,20 +1,17 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.android.application)
 }
 
 android {
     namespace = "com.mc.fuwuqi"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.mc.fuwuqi"
-        minSdk = 24
-        targetSdk = 36
-        // 正式版：外部版本号 1.0.0，内部版本号 1
-        versionCode = 1
-        versionName = "1.0.0"
+        minSdk = 24      // Android 7.0
+        targetSdk = 37   // Android 17（API 37）
+        versionCode = 40
+        versionName = "1.2.25-no-watchdog-spark"
     }
 
     signingConfigs {
@@ -47,21 +44,46 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlin {
-        compilerOptions {
-            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
-    packaging { jniLibs { useLegacyPackaging = true } }
 }
 
 dependencies {
-    // Compose Compiler 2.4.20 要求 classpath 上存在 Compose Runtime 才能完成编译阶段，
-    // 即使本项目 UI 基于 View 系统、无 @Composable 代码。
-    implementation("androidx.compose.runtime:runtime:1.9.0")
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
-    implementation("org.json:json:20240303")
-    implementation("org.apache.commons:commons-compress:1.26.2")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.recyclerview)
+    implementation(libs.commons.compress)
+}
+
+// 每次打包都强制校验 16KB 页对齐（Android 15–17 / Google Play 2027-02 硬性要求），
+// 防止后续替换 proot 原生库时误引入 4KB 对齐的 .so。
+val verify16kb = tasks.register("verify16kb") {
+    group = "verification"
+    description = "校验 APK 内所有 .so 的 16KB 页对齐、RELRO 与 zipalign"
+    doLast {
+        val script = rootProject.file("scripts/verify_16kb.sh")
+        val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+        val sdk = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
+            ?: rootProject.file("local.properties").readLines()
+                .firstOrNull { it.startsWith("sdk.dir=") }
+                ?.substringAfter("sdk.dir=")?.trim()
+        if (script.isFile && apk.isFile && !sdk.isNullOrBlank()) {
+            val pb = ProcessBuilder("bash", script.absolutePath, apk.absolutePath)
+            pb.environment()["ANDROID_HOME"] = sdk
+            pb.inheritIO()
+            val code = pb.start().waitFor()
+            if (code != 0) throw GradleException("16KB 校验失败（exit=$code）")
+        } else {
+            logger.warn("verify16kb 跳过：缺少脚本 / APK / SDK 路径")
+        }
+    }
+}
+afterEvaluate {
+    tasks.findByName("assembleDebug")?.finalizedBy(verify16kb)
 }

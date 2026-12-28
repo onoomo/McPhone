@@ -31,8 +31,10 @@ object Container {
         val p = mcVersion.split('.')
         val major = p.getOrNull(1)?.toIntOrNull() ?: 0
         val minor = p.getOrNull(2)?.toIntOrNull() ?: 0
+        // 26.x 起 MC 年份与 Java LTS 保持「年份 - 1」：26→25、27→26、28→27 …
+        val year = mcVersion.substringBefore('.').toIntOrNull()
+        if (year != null && year >= 26) return year - 1
         return when {
-            mcVersion.startsWith("26.") -> 25
             major >= 21 || (major == 20 && minor >= 5) -> 21
             major >= 17 -> 17
             else -> 8
@@ -62,7 +64,48 @@ object Container {
         Dl.extractTar(tmp, Store.rootfsDir(), { n -> cb("解包容器 rootfs … $n 个文件") })
         tmp.delete()
         File(Store.rootfsDir(), ".minehost-rootfs").writeText("1")
+        ensureRootfsLibs(ctx, cb)
         return Store.hasRootfs()
+    }
+
+    /**
+     * 老用户的 rootfs 已解包，不会随新 APK 自动更新。
+     * Geyser 2.13 的 libdatachannel-java.so 需要 libcrypto.so.3（OpenSSL 3），
+     * 缺它时 NetherNet 起不来、基岩 26.60+ 全部连不上。这里按需补齐库文件。
+     */
+    fun ensureRootfsLibs(ctx: Context, cb: (String) -> Unit) {
+        val libs = File(Store.rootfsDir(), "usr/lib/aarch64-linux-gnu")
+        val marker = File(libs, ".openssl3-patched")
+        if (marker.isFile && File(libs, "libcrypto.so.3").isFile) return
+        val need = listOf("libcrypto.so.3", "libssl.so.3").filter { !File(libs, it).isFile }
+        if (need.isEmpty()) { marker.writeText("1"); return }
+        cb("补齐容器 OpenSSL 3 运行库（基岩 NetherNet 所需） …")
+        libs.mkdirs()
+        // 直接从内置 rootfs.tar.gz 流式提取，避免 OpenSSL 库在 APK 里重复存两份
+        try {
+            ctx.assets.open("rootfs/rootfs-a64.bin").use { raw ->
+                java.util.zip.GZIPInputStream(raw).use { gz ->
+                    org.apache.commons.compress.archivers.tar.TarArchiveInputStream(gz).use { tar ->
+                        var e = tar.nextTarEntry
+                        while (e != null) {
+                            val name = e.name.removePrefix("./").substringAfterLast('/')
+                            if (e.isFile && name in need) {
+                                val dst = File(libs, name)
+                                val tmp = File(libs, "$name.tmp")
+                                tmp.outputStream().use { tar.copyTo(it) }
+                                if (!tmp.renameTo(dst)) { tmp.copyTo(dst, overwrite = true); tmp.delete() }
+                                cb("已补齐 $name")
+                            }
+                            e = tar.nextTarEntry
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            cb("补齐 OpenSSL 3 失败：${e.message}")
+            return
+        }
+        if (need.all { File(libs, it).isFile }) marker.writeText("1")
     }
 
     fun downloadJdk(v: Int, cb: (String) -> Unit): Boolean {
@@ -79,24 +122,23 @@ object Container {
         }
         val tmp = File(Store.runDir, "jdk$v.tar.xz")
         cb("下载 Java $v …")
-        // 主源：本仓库 javalts（Dl.download 内部自带 原址 → gh-proxy → ghproxy.net 兜底）；只下所选版本
-        val name = jreNames[v] ?: throw RuntimeException("不支持的 Java 版本 $v")
-        try {
-            Dl.download(JAVALTS + name, tmp) { cur, tot ->
-                cb("下载 Java $v ${fmt(cur)}" + (if (tot > 0) " / ${fmt(tot)}" else ""))
-            }
-        } catch (e: Exception) {
-            // 兜底：Adoptium 官方（tar.gz，解包按魔数嗅探兼容）
-            cb("仓库 JRE 不可用，尝试 Adoptium …")
+        val adoptium = String.format(ADOPTIUM, v)
+        val progress = { cur: Long, tot: Long ->
+            cb("下载 Java $v ${fmt(cur)}" + (if (tot > 0) " / ${fmt(tot)}" else ""))
+        }
+        // 已知 LTS 优先走仓库镜像；未来新 Java（26+）不在仓库清单里，直接走 Adoptium GA API
+        val name = jreNames[v]
+        if (name != null) {
             try {
-                Dl.download(String.format(ADOPTIUM, v), tmp) { cur, tot ->
-                    cb("下载 Java $v ${fmt(cur)}" + (if (tot > 0) " / ${fmt(tot)}" else ""))
-                }
-            } catch (e2: Exception) {
-                Dl.download("https://gh-proxy.com/" + String.format(ADOPTIUM, v), tmp) { cur, tot ->
-                    cb("下载 Java $v ${fmt(cur)}" + (if (tot > 0) " / ${fmt(tot)}" else ""))
-                }
+                Dl.download(JAVALTS + name, tmp, progress)
+            } catch (e: Exception) {
+                cb("仓库 JRE 不可用，尝试 Adoptium …")
+                try { Dl.download(adoptium, tmp, progress) }
+                catch (e2: Exception) { Dl.download("https://gh-proxy.com/$adoptium", tmp, progress) }
             }
+        } else {
+            try { Dl.download(adoptium, tmp, progress) }
+            catch (e: Exception) { Dl.download("https://gh-proxy.com/$adoptium", tmp, progress) }
         }
         cb("解包 Java $v …")
         // 参照物同款：strip 顶层目录直接解进 rootfs/opt/jdk-<v>
@@ -128,13 +170,15 @@ object Container {
 
     fun fmt(b: Long): String = if (b >= 1_000_000) "${"%.1f".format(b / 1_000_000f)}MB" else "${b / 1024}KB"
 
-    /** 设置页状态：容器 + 5 个 JRE */
+    fun knownJdks(): IntArray = AutoUpdate.knownJdks()
+
+    /** 设置页状态：容器 + 基础 LTS 及已探测/安装的新版本 JRE */
     fun statusJson(ctx: Context): String {
         val o = org.json.JSONObject()
         o.put("proot", hasProot(ctx))
         o.put("rootfs", Store.hasRootfs())
         val j = JSONArray()
-        for (v in intArrayOf(8, 11, 17, 21, 25)) {
+        for (v in AutoUpdate.knownJdks()) {
             val jo = org.json.JSONObject()
             jo.put("v", v)
             jo.put("installed", Store.hasJdk(v))

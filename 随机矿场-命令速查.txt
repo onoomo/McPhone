@@ -1,0 +1,55 @@
+========================================
+  RandomMinePaper 1.0.0 · 命令速查
+========================================
+<1-6> = 档位编号；<矿物> 支持中文（如 钻石、远古残骸）和英文（diamond_ore）
+
+---------------- 玩家可用 ----------------
+/rmine                     打开矿场总览菜单（手机端推荐）
+/rmine guide               打开「怎么获得」玩法说明
+/rmine tp <1-6>            传送进指定档矿场
+/rmine back                返回进入矿场前的位置
+/rmine info [1-6]          查看尺寸 / 模式 / 当前矿物 / 重置倒计时
+/rmine check <1-6>         统计该档实际刷出的矿物数量与种类
+/rmine points              查看当前积分余额（首次进入赠送 200）
+/rmine shop tool           打开中心工具商店（积分兑换工具）
+/rmine bot [1-6]           打开矿场机器人商店（1-8级，可升级）
+/rmine bots                查看自己放下的机器人与累计挖掘数
+/rmine help                显示全部命令
+
+---------------- OP 管理：模式与矿物 ----------------
+/rmine admin <1-6>         打开该档图形管理面板
+/rmine mode <1-6> <random|fixed|rotate> [矿物|秒]
+/rmine ore <1-6> <矿物|all|default>
+                           指定单一 / 全部29种混合 / 恢复本档默认池
+/rmine pool <1-6> [矿物] [权重]
+                           查看池；加矿物调权重；权重<=0 移出
+/rmine rotate <1-6> <秒>   每隔几秒刷新一种矿物
+/rmine density <1-6> <百分比>   矿物密度
+/rmine reset <1-6|all> [模式] [矿物]   立即重新布矿
+/rmine timer <1-6|all> <秒|0>   自动重置周期，0=关闭
+/rmine toggle <1-6>        启停某档
+/rmine auto                全局定时重置开关
+
+---------------- OP 管理：区域与杖 ----------------
+/rmine wand                领取木棍管理杖（手机全程点选）
+/rmine point <1-6> [x y z] 点一格按该档尺寸生成（不填坐标=点击选格）
+/rmine at <1-6> <x> <y> <z>    同上（别名）
+/rmine select <1-6>        点第1角、点对角框选自定义区域
+/rmine area <1-6> <x1> <y1> <z1> <x2> <y2> <z2>   精确坐标指定区域
+/rmine region <1-6> [宽] [高] [深]   以站立处为中心重设区域
+/rmine cancel              取消当前选区
+/rmine setworld [世界]     6 档整体切换世界
+/rmine reload              重载配置
+
+---------------- OP 管理：三座商店 ----------------
+/rmine shop score [矿物 积分]      查看/修改矿物售价（<=0 移除）
+/rmine shop build set <物品> <数量> <积分>
+                           添加或修改兑换物品及积分价格（支持中文物品名）
+/rmine shop build remove <物品>    移除兑换物品
+/rmine shop tool set <工具> <数量> <积分>
+                           添加或修改中心工具商店工具及积分价格
+/rmine shop tool remove <工具>     下架中心工具商店工具
+/rmine shop list           查看三座商店完整清单
+/rmine shop check          查看 6 档商店与中心工具商店坐标
+/rmine shop score          打开矿物换积分商店（玩家）
+/rmine shop build admin    打开兑换物品管理页（须站在矿场内）

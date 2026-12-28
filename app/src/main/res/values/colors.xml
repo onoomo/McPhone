@@ -1,15 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="green">#4FC3F7</color>
-    <color name="green_dark">#2B7FB0</color>
+    <!-- 浅蓝主色（保留 green 名称以兼容全项目既有引用） -->
+    <color name="green">#5CB8E8</color>
+    <color name="green_dark">#3A9BD0</color>
     <color name="green_pale">#E3F4FC</color>
-    <color name="bg">#F5F6F5</color>
+    <color name="bili_blue">#5CB8E8</color>
+
+    <color name="bg">#E6F3FC</color>
+    <color name="bg_top">#E0F2FC</color>
+    <color name="bg_top2">#EDF7FF</color>
     <color name="card">#FFFFFF</color>
-    <color name="text">#17181A</color>
-    <color name="text_sub">#8A8F8C</color>
-    <color name="line">#EDEEEC</color>
-    <color name="danger">#C0392B</color>
-    <color name="amber_text">#B07818</color>
-    <color name="amber_bg">#FBF3DC</color>
-    <color name="console_bg">#FAFAF8</color>
+    <color name="text">#18191C</color>
+    <color name="text_sub">#8E939C</color>
+    <color name="line">#E6E8EC</color>
+    <color name="danger">#E34C5A</color>
+    <!-- 低饱和暖琥珀：保留警告语义，但不刺眼、与浅蓝主题协调 -->
+    <color name="amber_text">#9A7A44</color>
+    <color name="amber_bg">#FAF4E8</color>
+    <color name="console_bg">#F7F8FA</color>
+    <color name="console_text">#18191C</color>
+    <color name="console_muted">#6E7682</color>
+    <color name="console_warn">#A07E45</color>
+    <color name="console_error">#D14957</color>
+    <color name="console_accent">#2E8FC2</color>
+
+    <!-- 玻璃框栏 / 玻璃卡片 -->
+    <color name="glass_tint">#F7F8FB</color>
+    <color name="glass_stroke">#DCE0E8</color>
+    <color name="glass_gloss">#30FFFFFF</color>
 </resources>

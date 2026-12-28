@@ -1,0 +1,1197 @@
+package me.limesugar.randommine;
+
+import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.Chest;
+import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.PlayerInventory;
+
+import java.util.*;
+
+/**
+ * 矿场自动生成的两座商店：
+ * 左下角第一排第一个 = 矿物换积分（矿场独立积分，不与 GamblerPaper 等外部插件共享）
+ * 左下角第二排第一个 = 积分换建筑材料/任意物品（OP 可增删并定价）
+ */
+public class MineShop implements Listener {
+
+    public static final Material SCORE_BLOCK = Material.LECTERN;
+    public static final Material BUILD_BLOCK = Material.BARREL;
+    public static final Material TOOL_BLOCK = Material.SMITHING_TABLE;
+    public static final Material BOT_CHEST = Material.CHEST; // 每档矿场内机器人产出箱
+    public static final Location CENTER_TOOL_SHOP = new Location(null, 3, VoidWorld.WALK_Y, 0); // 中心返回按钮旁的工具商店
+    public static final int[] SLOTS = {
+            10,11,12,13,14,15,16, 19,20,21,22,23,24,25,
+            28,29,30,31,32,33,34, 37,38,39,40,41,42,43,
+            46,47,48,50,51,52
+    };
+    public static final Material[] BUILD_CATALOG = {
+            Material.STONE, Material.COBBLESTONE, Material.DEEPSLATE, Material.DIRT, Material.GRASS_BLOCK,
+            Material.OAK_PLANKS, Material.OAK_LOG, Material.SPRUCE_PLANKS, Material.BRICKS, Material.STONE_BRICKS,
+            Material.SANDSTONE, Material.GLASS, Material.QUARTZ_BLOCK, Material.OBSIDIAN, Material.GLOWSTONE,
+            Material.SEA_LANTERN, Material.IRON_BLOCK, Material.GOLD_BLOCK, Material.DIAMOND_BLOCK, Material.EMERALD_BLOCK,
+            Material.LAPIS_BLOCK, Material.REDSTONE_BLOCK, Material.COAL_BLOCK, Material.COPPER_BLOCK,
+            Material.OAK_STAIRS, Material.STONE_STAIRS, Material.OAK_SLAB, Material.STONE_SLAB,
+            Material.COBBLESTONE_WALL, Material.GLASS_PANE, Material.TORCH, Material.LANTERN,
+            Material.JACK_O_LANTERN, Material.CRAFTING_TABLE, Material.FURNACE, Material.CHEST, Material.BARREL,
+            Material.HAY_BLOCK, Material.WHITE_WOOL, Material.WHITE_CONCRETE, Material.LIGHT_BLUE_CONCRETE, Material.BLUE_CONCRETE,
+            Material.TORCH, Material.LANTERN, Material.BREAD, Material.COOKED_BEEF, Material.GOLDEN_APPLE,
+            Material.IRON_INGOT, Material.GOLD_INGOT, Material.DIAMOND, Material.EMERALD, Material.COAL,
+            Material.EXPERIENCE_BOTTLE, Material.ENDER_PEARL, Material.IRON_PICKAXE, Material.DIAMOND_PICKAXE,
+            Material.IRON_SWORD, Material.DIAMOND_SWORD, Material.BOW, Material.ARROW, Material.SHIELD,
+            Material.LEATHER_CHESTPLATE, Material.IRON_CHESTPLATE, Material.DIAMOND_CHESTPLATE,
+            Material.MINECART, Material.OAK_BOAT, Material.BUCKET, Material.WATER_BUCKET, Material.COMPASS,
+            Material.WRITTEN_BOOK, Material.ENCHANTED_BOOK, Material.TOTEM_OF_UNDYING, Material.ELYTRA,
+            Material.REDSTONE, Material.REPEATER, Material.LEVER, Material.OAK_BUTTON
+    };
+
+    public static class BuildEntry {
+        public int amount;
+        public double price;
+        public BuildEntry(int amount, double price) {
+            this.amount = amount;
+            this.price = price;
+        }
+    }
+
+    public static class ShopHolder implements InventoryHolder {
+        public final String page;
+        public final int mineId;
+        public ShopHolder(String page, int mineId) { this.page = page; this.mineId = mineId; }
+        @Override public Inventory getInventory() { return null; }
+    }
+
+    public final RandomMinePaper plugin;
+    public final NamespacedKey SHOP_KEY;
+    public final NamespacedKey OUTSIDE_KEY;
+    public static final String SHOP_LORE = ChatColor.DARK_GRAY + "[矿场商店兑换 · 可带出]";
+    public boolean enabled = true;
+    /** 矿场与其他世界背包彻底隔离：进入时给外部物品打标，离开时原样保留，不误删 Gambler 等插件物品 */
+    public boolean keepOutsideItems = true;
+    public final LinkedHashMap<Material, Double> orePrices = new LinkedHashMap<>();
+    public final LinkedHashMap<Material, BuildEntry> buildItems = new LinkedHashMap<>();
+    public final LinkedHashMap<Material, BuildEntry> toolItems = new LinkedHashMap<>();
+    public final Map<UUID, Double> localPoints = new HashMap<>();
+    public final Set<UUID> welcomeGiven = new HashSet<>();
+    public double welcomePoints = 200;
+
+    public MineShop(RandomMinePaper plugin) {
+        this.plugin = plugin;
+        this.SHOP_KEY = new NamespacedKey(plugin, "shop_bought");
+        this.OUTSIDE_KEY = new NamespacedKey(plugin, "outside_item");
+        defaults();
+    }
+
+    /** 给商店兑换物品打「可带出」标记（PDC + 可见 lore） */
+    public ItemStack markShopItem(ItemStack it) {
+        if (it == null || it.getType().isAir()) return it;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return it;
+        meta.getPersistentDataContainer().set(SHOP_KEY, PersistentDataType.BYTE, (byte) 1);
+        List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+        if (!lore.contains(SHOP_LORE)) lore.add(SHOP_LORE);
+        meta.setLore(lore);
+        it.setItemMeta(meta);
+        return it;
+    }
+
+    public boolean isShopItem(ItemStack it) {
+        if (it == null || it.getType().isAir()) return false;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return false;
+        if (Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(SHOP_KEY, PersistentDataType.BYTE))) return true;
+        return meta.hasLore() && meta.getLore().contains(SHOP_LORE);
+    }
+
+    /** 外部世界带入的物品（含 Gambler 道具）打隐藏标记，离开时原样带走 */
+    public boolean isOutsideItem(ItemStack it) {
+        if (it == null || it.getType().isAir()) return false;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return false;
+        return Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(OUTSIDE_KEY, PersistentDataType.BYTE));
+    }
+
+    public ItemStack markOutsideItem(ItemStack it) {
+        if (it == null || it.getType().isAir() || isShopItem(it)) return it;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return it;
+        if (isOutsideItem(it)) return it;
+        meta.getPersistentDataContainer().set(OUTSIDE_KEY, PersistentDataType.BYTE, (byte) 1);
+        it.setItemMeta(meta);
+        return it;
+    }
+
+    /** 进入矿场世界瞬间，给随身外部物品打标，与其他世界完全隔离 */
+    public void markInventoryOnEnter(Player p) {
+        if (!keepOutsideItems) return;
+        PlayerInventory inv = p.getInventory();
+        for (ItemStack it : inv.getContents()) markOutsideItem(it);
+        for (ItemStack it : inv.getArmorContents()) markOutsideItem(it);
+        markOutsideItem(inv.getItemInOffHand());
+    }
+
+    private boolean canKeepOnLeave(ItemStack it) {
+        return isShopItem(it) || (keepOutsideItems && isOutsideItem(it));
+    }
+
+    /** 离开矿场时清空矿内获得的普通物品，仅保留商店兑换物与外部带入物品 */
+    public int stripNonShopItems(Player p) {
+        int removed = 0;
+        PlayerInventory inv = p.getInventory();
+        ItemStack[] contents = inv.getContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack it = contents[i];
+            if (it == null || it.getType().isAir() || canKeepOnLeave(it)) continue;
+            inv.setItem(i, null);
+            removed++;
+        }
+        ItemStack[] armor = inv.getArmorContents();
+        for (int i = 0; i < armor.length; i++) {
+            ItemStack it = armor[i];
+            if (it == null || it.getType().isAir() || canKeepOnLeave(it)) continue;
+            armor[i] = null;
+            removed++;
+        }
+        inv.setArmorContents(armor);
+        ItemStack off = inv.getItemInOffHand();
+        if (off != null && !off.getType().isAir() && !canKeepOnLeave(off)) {
+            inv.setItemInOffHand(null);
+            removed++;
+        }
+        return removed;
+    }
+
+    private void defaults() {
+        orePrices.clear();
+        for (Material m : Mine.ALL_MINERALS) {
+            double p;
+            if (m == Material.COAL || m == Material.GOLD_NUGGET) p = 2;
+            else if (m == Material.RAW_COPPER) p = 3;
+            else if (m == Material.RAW_IRON) p = 4;
+            else if (m == Material.REDSTONE || m == Material.GLOWSTONE_DUST) p = 5;
+            else if (m == Material.RAW_GOLD || m == Material.LAPIS_LAZULI
+                    || m == Material.QUARTZ || m == Material.AMETHYST_SHARD
+                    || m == Material.OBSIDIAN) p = 6;
+            else if (m == Material.AMETHYST_BLOCK || m == Material.CRYING_OBSIDIAN
+                    || m == Material.COPPER_BLOCK) p = 8;
+            else if (m == Material.DIAMOND || m == Material.EMERALD
+                    || m == Material.IRON_BLOCK) p = 12;
+            else if (m == Material.GOLD_BLOCK) p = 20;
+            else if (m == Material.ANCIENT_DEBRIS) p = 25;
+            else p = 50; // 钻石块 / 绿宝石块
+            orePrices.put(m, p);
+        }
+        buildItems.clear();
+        addBuild(Material.STONE, 64, 8);
+        addBuild(Material.COBBLESTONE, 64, 6);
+        addBuild(Material.DEEPSLATE, 64, 10);
+        addBuild(Material.OAK_PLANKS, 64, 12);
+        addBuild(Material.BRICKS, 32, 20);
+        addBuild(Material.STONE_BRICKS, 32, 18);
+        addBuild(Material.SANDSTONE, 32, 12);
+        addBuild(Material.GLASS, 32, 15);
+        addBuild(Material.QUARTZ_BLOCK, 16, 24);
+        addBuild(Material.OBSIDIAN, 8, 30);
+        addBuild(Material.GLOWSTONE, 16, 20);
+        addBuild(Material.SEA_LANTERN, 8, 25);
+        addBuild(Material.IRON_BLOCK, 4, 40);
+        addBuild(Material.GOLD_BLOCK, 2, 60);
+        addBuild(Material.TORCH, 64, 5);
+        addBuild(Material.BREAD, 16, 8);
+        addBuild(Material.COOKED_BEEF, 8, 12);
+        addBuild(Material.IRON_INGOT, 8, 15);
+        addBuild(Material.DIAMOND, 1, 25);
+        addBuild(Material.EXPERIENCE_BOTTLE, 4, 20);
+        addBuild(Material.ENDER_PEARL, 4, 18);
+
+        toolItems.clear();
+        addTool(Material.WOODEN_PICKAXE, 1, 10);
+        addTool(Material.STONE_PICKAXE, 1, 20);
+        addTool(Material.IRON_PICKAXE, 1, 45);
+        addTool(Material.DIAMOND_PICKAXE, 1, 120);
+        addTool(Material.NETHERITE_PICKAXE, 1, 300);
+        addTool(Material.WOODEN_AXE, 1, 10);
+        addTool(Material.STONE_AXE, 1, 20);
+        addTool(Material.IRON_AXE, 1, 45);
+        addTool(Material.DIAMOND_AXE, 1, 120);
+        addTool(Material.WOODEN_SHOVEL, 1, 8);
+        addTool(Material.STONE_SHOVEL, 1, 15);
+        addTool(Material.IRON_SHOVEL, 1, 35);
+        addTool(Material.DIAMOND_SHOVEL, 1, 90);
+        addTool(Material.WOODEN_SWORD, 1, 10);
+        addTool(Material.STONE_SWORD, 1, 20);
+        addTool(Material.IRON_SWORD, 1, 45);
+        addTool(Material.DIAMOND_SWORD, 1, 120);
+        addTool(Material.NETHERITE_SWORD, 1, 300);
+        addTool(Material.BOW, 1, 40);
+        addTool(Material.CROSSBOW, 1, 90);
+        addTool(Material.ARROW, 16, 12);
+        addTool(Material.FLINT_AND_STEEL, 1, 30);
+        addTool(Material.SHEARS, 1, 15);
+        addTool(Material.BUCKET, 1, 20);
+        addTool(Material.WATER_BUCKET, 1, 30);
+        addTool(Material.FISHING_ROD, 1, 25);
+        addTool(Material.SHIELD, 1, 45);
+        addTool(Material.ELYTRA, 1, 400);
+        addTool(Material.TOTEM_OF_UNDYING, 1, 300);
+    }
+
+    private void addBuild(Material block, int amount, double price) {
+        if (block == null || !block.isItem()) return;
+        buildItems.put(block, new BuildEntry(Math.max(1, amount), Math.max(0, price)));
+    }
+
+    private void addTool(Material tool, int amount, double price) {
+        if (tool == null || !tool.isItem()) return;
+        toolItems.put(tool, new BuildEntry(Math.max(1, amount), Math.max(0, price)));
+    }
+
+    public void load(ConfigurationSection s) {
+        defaults();
+        if (s == null) return;
+        enabled = s.getBoolean("enabled", true);
+        ConfigurationSection ps = s.getConfigurationSection("ore-prices");
+        if (ps != null) {
+            for (String key : ps.getKeys(false)) {
+                Material m = Material.matchMaterial(key.toUpperCase(Locale.ROOT));
+                if (m == null) continue;
+                // 兼容旧存档：矿石方块定价自动映射到对应矿物
+                Material mineral = Mine.toMineral(m);
+                if (mineral != null && Mine.ALL_MINERALS.contains(mineral)) {
+                    orePrices.put(mineral, ps.getDouble(key));
+                } else if (Mine.ALL_MINERALS.contains(m)) {
+                    orePrices.put(m, ps.getDouble(key));
+                }
+            }
+        }
+        ConfigurationSection bs = s.getConfigurationSection("build-shop");
+        if (bs != null) {
+            buildItems.clear();
+            for (String key : bs.getKeys(false)) {
+                Material block = Material.matchMaterial(key.toUpperCase(Locale.ROOT));
+                if (block == null || !block.isItem()) continue;
+                ConfigurationSection e = bs.getConfigurationSection(key);
+                if (e == null) continue;
+                buildItems.put(block, new BuildEntry(
+                        Math.max(1, e.getInt("amount", 64)),
+                        Math.max(0, e.getDouble("price", 20))));
+            }
+        }
+        ConfigurationSection ts = s.getConfigurationSection("tool-shop");
+        if (ts != null) {
+            toolItems.clear();
+            for (String key : ts.getKeys(false)) {
+                Material tool = Material.matchMaterial(key.toUpperCase(Locale.ROOT));
+                if (tool == null || !tool.isItem()) continue;
+                ConfigurationSection e = ts.getConfigurationSection(key);
+                if (e == null) continue;
+                toolItems.put(tool, new BuildEntry(
+                        Math.max(1, e.getInt("amount", 1)),
+                        Math.max(0, e.getDouble("price", 30))));
+            }
+        }
+        keepOutsideItems = s.getBoolean("keep-outside-items", true);
+        welcomePoints = s.getDouble("welcome-points", 200);
+        welcomeGiven.clear();
+        ConfigurationSection ws = s.getConfigurationSection("welcome-given");
+        if (ws != null) {
+            for (String key : ws.getKeys(false)) {
+                try { welcomeGiven.add(UUID.fromString(key)); } catch (Exception ignored) {}
+            }
+        }
+        ConfigurationSection pts = s.getConfigurationSection("local-points");
+        if (pts != null) {
+            for (String key : pts.getKeys(false)) {
+                try { localPoints.put(UUID.fromString(key), pts.getDouble(key)); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    public void save(ConfigurationSection s) {
+        s.set("enabled", enabled);
+        s.set("ore-prices", null);
+        for (Map.Entry<Material, Double> e : orePrices.entrySet()) {
+            s.set("ore-prices." + e.getKey().name(), e.getValue());
+        }
+        s.set("build-shop", null);
+        for (Map.Entry<Material, BuildEntry> e : buildItems.entrySet()) {
+            String k = "build-shop." + e.getKey().name();
+            s.set(k + ".amount", e.getValue().amount);
+            s.set(k + ".price", e.getValue().price);
+        }
+        s.set("tool-shop", null);
+        for (Map.Entry<Material, BuildEntry> e : toolItems.entrySet()) {
+            String k = "tool-shop." + e.getKey().name();
+            s.set(k + ".amount", e.getValue().amount);
+            s.set(k + ".price", e.getValue().price);
+        }
+        s.set("keep-outside-items", keepOutsideItems);
+        s.set("welcome-points", welcomePoints);
+        s.set("welcome-given", null);
+        for (UUID id : welcomeGiven) s.set("welcome-given." + id, true);
+        s.set("local-points", null);
+        for (Map.Entry<UUID, Double> e : localPoints.entrySet()) {
+            s.set("local-points." + e.getKey(), e.getValue());
+        }
+    }
+
+    /** 首次进入虚空矿场赠送积分（每人仅一次，永久记录） */
+    public void grantWelcome(Player p) {
+        if (p == null || welcomePoints <= 0 || !welcomeGiven.add(p.getUniqueId())) return;
+        addPoints(p, welcomePoints, "首次进入矿场赠送");
+        p.sendMessage(plugin.TAG + ChatColor.GOLD + "✦ 欢迎来到随机矿场！首次进入赠送 "
+                + ChatColor.GREEN + fmt(welcomePoints) + " 积分"
+                + ChatColor.GRAY + "，可在中心工具商店兑换工具");
+        plugin.persistShop();
+    }
+
+    // ==================== 商店方块坐标 ====================
+
+    /** 矿场内部靠入口两侧：讲台 = 卖矿换积分，木桶 = 积分兑换（玩家站入口外一格草路即可点击） */
+    public Location scorePos(Mine m) {
+        World w = Bukkit.getWorld(m.world);
+        if (w == null) return null;
+        int[] g = plugin.voidWorld.gateOf(m);
+        int tx = g[4] <= 1 ? 0 : -1;
+        int tz = g[4] <= 1 ? -1 : 0;
+        return new Location(w, g[0] + tx, VoidWorld.WALK_Y, g[1] + tz);
+    }
+
+    public Location buildPos(Mine m) {
+        World w = Bukkit.getWorld(m.world);
+        if (w == null) return null;
+        int[] g = plugin.voidWorld.gateOf(m);
+        int tx = g[4] <= 1 ? 0 : 1;
+        int tz = g[4] <= 1 ? 1 : 0;
+        return new Location(w, g[0] + tx, VoidWorld.WALK_Y, g[1] + tz);
+    }
+
+    /** 每档矿场入口木桶朝玩家侧前一格的机器人产出箱（站草路上即可直接打开） */
+    public Location botChestPos(Mine m) {
+        World w = Bukkit.getWorld(m.world);
+        if (w == null) return null;
+        Location barrel = buildPos(m);
+        if (barrel == null) return null;
+        int[] g = plugin.voidWorld.gateOf(m);
+        return new Location(w, barrel.getBlockX() - g[2], VoidWorld.WALK_Y, barrel.getBlockZ() - g[3]);
+    }
+
+    /** 旧存档迁移：把旧版「入口正内侧第一格」的箱子连同库存搬到木桶前一格，不丢矿物与机器人 */
+    public void relocateBotChests(World w) {
+        if (w == null) return;
+        for (Mine m : plugin.mines.values()) {
+            if (!m.world.equals(w.getName())) continue;
+            int[] g = plugin.voidWorld.gateOf(m);
+            Location oldLoc = new Location(w, g[0] + g[2], VoidWorld.WALK_Y, g[1] + g[3]);
+            Location newLoc = botChestPos(m);
+            if (newLoc == null || oldLoc.getBlockX() == newLoc.getBlockX()
+                    && oldLoc.getBlockZ() == newLoc.getBlockZ()) continue;
+            Block ob = w.getBlockAt(oldLoc), nb = w.getBlockAt(newLoc);
+            if (ob.getType() == BOT_CHEST && nb.getType() != BOT_CHEST) {
+                ItemStack[] items = (ob.getState() instanceof Chest oc)
+                        ? oc.getInventory().getContents() : new ItemStack[0];
+                ob.setType(Material.AIR, false);
+                nb.setType(BOT_CHEST, false);
+                if (nb.getState() instanceof Chest nc) nc.getInventory().setContents(items);
+            }
+        }
+    }
+
+    public boolean isBotChest(Location l) {
+        if (l == null || l.getWorld() == null || l.getBlock().getType() != BOT_CHEST) return false;
+        for (Mine m : plugin.mines.values()) {
+            Location c = botChestPos(m);
+            if (c != null && c.getBlockX() == l.getBlockX() && c.getBlockY() == l.getBlockY()
+                    && c.getBlockZ() == l.getBlockZ() && m.world.equals(l.getWorld().getName())) return true;
+        }
+        return false;
+    }
+
+    /** 在矿场内部入口两侧放置 6 档两座商店方块与机器人产出箱，并在中心放工具商店（重建虚空世界时调用） */
+    public void placeShops(World w) {
+        if (!enabled || w == null) return;
+        for (Mine m : plugin.mines.values()) {
+            Location a = scorePos(m), b = buildPos(m), c = botChestPos(m);
+            if (a != null && worldNameMatches(w, a) && w.getBlockAt(a).getType() != SCORE_BLOCK)
+                w.getBlockAt(a).setType(SCORE_BLOCK, false);
+            if (b != null && worldNameMatches(w, b) && w.getBlockAt(b).getType() != BUILD_BLOCK)
+                w.getBlockAt(b).setType(BUILD_BLOCK, false);
+            if (c != null && worldNameMatches(w, c) && w.getBlockAt(c).getType() != BOT_CHEST)
+                w.getBlockAt(c).setType(BOT_CHEST, false);
+        }
+        // 中心工具商店（CENTER_TOOL_SHOP 的 world 为 null，直接按坐标放置）
+        w.getBlockAt(CENTER_TOOL_SHOP.getBlockX(), CENTER_TOOL_SHOP.getBlockY(),
+                CENTER_TOOL_SHOP.getBlockZ()).setType(TOOL_BLOCK, false);
+    }
+
+    private boolean worldNameMatches(World w, Location l) {
+        return l.getWorld() != null && w.getName().equals(l.getWorld().getName());
+    }
+
+    /** 随矿场生成一起写入的商店方块 */
+    public List<Mine.Cell> shopCells(Mine m) {
+        List<Mine.Cell> out = new ArrayList<>();
+        if (!enabled) return out;
+        Location a = scorePos(m), b = buildPos(m), c = botChestPos(m);
+        if (a != null) out.add(new Mine.Cell(a.getBlockX(), a.getBlockY(), a.getBlockZ(), SCORE_BLOCK, true));
+        if (b != null) out.add(new Mine.Cell(b.getBlockX(), b.getBlockY(), b.getBlockZ(), BUILD_BLOCK, true));
+        if (c != null) out.add(new Mine.Cell(c.getBlockX(), c.getBlockY(), c.getBlockZ(), BOT_CHEST, true));
+        return out;
+    }
+
+    /** 返回该位置商店类型：score / build / tool / null */
+    public String kindAt(Location loc) {
+        if (!enabled || loc == null || loc.getWorld() == null) return null;
+        Material t = loc.getBlock().getType();
+        if (t == TOOL_BLOCK && loc.getBlockX() == CENTER_TOOL_SHOP.getBlockX()
+                && loc.getBlockY() == CENTER_TOOL_SHOP.getBlockY()
+                && loc.getBlockZ() == CENTER_TOOL_SHOP.getBlockZ()
+                && plugin.voidWorld.worldName.equals(loc.getWorld().getName())) {
+            return "tool";
+        }
+        if (t != SCORE_BLOCK && t != BUILD_BLOCK) return null;
+        for (Mine m : plugin.mines.values()) {
+            if (!m.world.equals(loc.getWorld().getName())) continue;
+            Location a = scorePos(m), b = buildPos(m);
+            if (a != null && a.getBlockX() == loc.getBlockX() && a.getBlockY() == loc.getBlockY()
+                    && a.getBlockZ() == loc.getBlockZ() && t == SCORE_BLOCK) return "score";
+            if (b != null && b.getBlockX() == loc.getBlockX() && b.getBlockY() == loc.getBlockY()
+                    && b.getBlockZ() == loc.getBlockZ() && t == BUILD_BLOCK) return "build";
+        }
+        return null;
+    }
+
+    // ==================== 积分（矿场完全独立，不与任何外部插件共享） ====================
+
+    public boolean hasGambler() {
+        return false; // 矿场积分与 GamblerPaper 团队钱包彻底隔离
+    }
+
+    public double balance(Player p) {
+        return localPoints.getOrDefault(p.getUniqueId(), 0.0);
+    }
+
+    public void addPoints(Player p, double amount, String reason) {
+        if (amount <= 0) return;
+        localPoints.merge(p.getUniqueId(), amount, Double::sum);
+        p.sendMessage(plugin.TAG + ChatColor.GREEN + "+" + fmt(amount) + " 矿场积分"
+                + ChatColor.GRAY + "（" + reason + "，当前 " + fmt(balance(p)) + "）");
+    }
+
+    public boolean spendPoints(Player p, double amount) {
+        if (amount <= 0) return true;
+        double cur = localPoints.getOrDefault(p.getUniqueId(), 0.0);
+        if (cur < amount) {
+            p.sendMessage(plugin.TAG + ChatColor.RED + "矿场积分不足，需要 " + fmt(amount)
+                    + " 积分，当前 " + fmt(cur));
+            return false;
+        }
+        localPoints.put(p.getUniqueId(), cur - amount);
+        return true;
+    }
+
+    private String fmt(double v) {
+        return v == (long) v ? String.valueOf((long) v) : String.format(Locale.US, "%.1f", v);
+    }
+
+    // ==================== 事件 ====================
+
+    @EventHandler
+    public void onInteract(PlayerInteractEvent e) {
+        if (!enabled || e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Block b = e.getClickedBlock();
+        if (b == null) return;
+        Player p = e.getPlayer();
+        if (plugin.hasSelection(p)) return;      // 选点模式优先
+        if (plugin.isAdmin(p) && e.getItem() != null && e.getItem().getType() == plugin.adminTool) return; // 管理杖优先
+        String kind = kindAt(b.getLocation());
+        if (kind == null) return;
+        e.setCancelled(true);
+        if (kind.equals("tool")) { openTool(p); return; }
+        Mine m = plugin.mineAt(b.getLocation());
+        if (m == null) return;
+        if (kind.equals("score")) openScore(p, m);
+        else openBuild(p, m);
+    }
+
+    @EventHandler
+    public void onBreak(BlockBreakEvent e) {
+        if (!enabled) return;
+        if (kindAt(e.getBlock().getLocation()) != null) {
+            e.setCancelled(true);
+            e.getPlayer().sendMessage(plugin.TAG + ChatColor.RED + "矿场商店不可破坏");
+        }
+    }
+
+    @EventHandler
+    public void onClick(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player)) return;
+        if (!(e.getView().getTopInventory().getHolder() instanceof ShopHolder)) return;
+        e.setCancelled(true);
+        Player p = (Player) e.getWhoClicked();
+        ShopHolder h = (ShopHolder) e.getView().getTopInventory().getHolder();
+        int slot = e.getRawSlot();
+        if (slot >= 54 || e.getCurrentItem() == null) return;
+        if (h.page.equals("guide")) {
+            if (slot == 49) { openMenu(p); return; }
+            return;
+        }
+        if (h.page.equals("tool")) {
+            if (slot == 8) { openMenu(p); return; }
+            if (slot == 6) { openGuide(p); return; }
+            if (slot == 7) {
+                if (!plugin.isAdmin(p)) p.sendMessage(plugin.TAG + ChatColor.RED + "需要 OP 权限管理工具商店");
+                else openToolAdmin(p);
+                return;
+            }
+            Material tool = e.getCurrentItem().getType();
+            BuildEntry en = toolItems.get(tool);
+            if (en == null) return;
+            if (!spendPoints(p, en.price)) return;
+            giveItems(p, tool, en.amount);
+            p.sendMessage(plugin.TAG + ChatColor.GREEN + "兑换成功：消耗 " + fmt(en.price)
+                    + " 积分 → 获得 " + Mine.cnName(tool) + " ×" + en.amount
+                    + ChatColor.GRAY + "（可带出矿场）");
+            openTool(p);
+            return;
+        }
+        if (h.page.equals("tool-admin")) {
+            if (!plugin.isAdmin(p)) { p.sendMessage(plugin.TAG + ChatColor.RED + "需要 OP 权限管理工具商店"); return; }
+            if (slot == 8) { openTool(p); return; }
+            if (slot == 1) {
+                ItemStack hand = p.getInventory().getItemInMainHand();
+                if (hand == null || hand.getType().isAir()) {
+                    p.sendMessage(plugin.TAG + ChatColor.YELLOW + "请先手持要上架的工具，再点击此按钮");
+                    return;
+                }
+                Material hm = hand.getType();
+                addTool(hm, 1, 30);
+                plugin.persistShop();
+                p.sendMessage(plugin.TAG + ChatColor.GREEN + "已上架 " + Mine.cnName(hm)
+                        + " ×1（30 积分），可用 /rmine shop tool set 调整数量与积分");
+                openToolAdmin(p);
+                return;
+            }
+            Material tool = e.getCurrentItem().getType();
+            BuildEntry en = toolItems.get(tool);
+            if (en == null) return;
+            if (e.isRightClick()) {
+                toolItems.remove(tool);
+                p.sendMessage(plugin.TAG + ChatColor.YELLOW + "已下架工具: " + Mine.cnName(tool));
+            } else {
+                en.amount += 1;
+                p.sendMessage(plugin.TAG + ChatColor.GREEN + Mine.cnName(tool) + " 每次兑换数量 → " + en.amount);
+            }
+            plugin.persistShop();
+            openToolAdmin(p);
+            return;
+        }
+        Mine m = plugin.mines.get(h.mineId);
+        if (m == null) return;
+
+        if (h.page.equals("score")) {
+            if (slot == 8) { openMenu(p); return; }
+            if (slot == 6) { openGuide(p); return; }
+            if (slot == 45) {
+                int sold = sellAll(p, m);
+                if (sold == 0) p.sendMessage(plugin.TAG + ChatColor.YELLOW + "背包里没有可兑换的矿物");
+                else p.sendMessage(plugin.TAG + ChatColor.GREEN + "已出售 " + sold + " 个矿物");
+                openScore(p, m);
+                return;
+            }
+            Material clicked = e.getCurrentItem().getType();
+            Material ore = Mine.toMineral(clicked);
+            if (ore == null || !orePrices.containsKey(ore)) return;
+            if (!takeOne(p, clicked)) {
+                p.sendMessage(plugin.TAG + ChatColor.RED + "背包里没有 " + Mine.cnName(clicked));
+                return;
+            }
+            double price = orePrices.get(ore);
+            addPoints(p, price, "矿场出售 " + Mine.cnName(clicked));
+            openScore(p, m);
+            return;
+        }
+        if (h.page.equals("build")) {
+            if (slot == 5) { plugin.bots.openShop(p, m); return; }
+            if (slot == 8) { openMenu(p); return; }
+            if (slot == 6) { openGuide(p); return; }
+            if (slot == 7) {
+                if (!plugin.isAdmin(p)) p.sendMessage(plugin.TAG + ChatColor.RED + "需要 OP 权限管理兑换物品");
+                else openBuildAdmin(p, m);
+                return;
+            }
+            Material block = e.getCurrentItem().getType();
+            BuildEntry en = buildItems.get(block);
+            if (en == null) return;
+            if (!spendPoints(p, en.price)) return;
+            giveItems(p, block, en.amount);
+            p.sendMessage(plugin.TAG + ChatColor.GREEN + "兑换成功：消耗 " + fmt(en.price)
+                    + " 积分 → 获得 " + Mine.cnName(block) + " ×" + en.amount);
+            openBuild(p, m);
+            return;
+        }
+        if (!plugin.isAdmin(p)) { p.sendMessage(plugin.TAG + ChatColor.RED + "需要 OP 权限"); return; }
+
+        if (h.page.equals("build-admin")) {
+            if (slot == 8) { openBuild(p, m); return; }
+            if (slot == 1) {
+                ItemStack hand = p.getInventory().getItemInMainHand();
+                if (hand == null || hand.getType().isAir()) {
+                    p.sendMessage(plugin.TAG + ChatColor.YELLOW + "请先手持要加入兑换的物品，再点击此按钮");
+                    return;
+                }
+                Material hm = hand.getType();
+                addBuild(hm, Math.max(1, hand.getAmount()), 20);
+                plugin.persistShop();
+                p.sendMessage(plugin.TAG + ChatColor.GREEN + "已添加 " + Mine.cnName(hm)
+                        + " ×" + Math.max(1, hand.getAmount()) + "（20 积分）");
+                openBuildAdmin(p, m);
+                return;
+            }
+            if (slot == 3) { openBuildAdd(p, m, 0); return; }
+            Material block = e.getCurrentItem().getType();
+            BuildEntry en = buildItems.get(block);
+            if (en == null) return;
+            if (e.isRightClick()) {
+                buildItems.remove(block);
+                p.sendMessage(plugin.TAG + ChatColor.YELLOW + "已移除兑换物品: " + Mine.cnName(block));
+            } else {
+                en.amount += 16;
+                p.sendMessage(plugin.TAG + ChatColor.GREEN + Mine.cnName(block) + " 每次兑换数量 → " + en.amount);
+            }
+            plugin.persistShop();
+            openBuildAdmin(p, m);
+            return;
+        }
+        if (h.page.equals("build-add")) {
+            if (slot == 8) { openBuildAdmin(p, m); return; }
+            Material block = e.getCurrentItem().getType();
+            boolean catalog = false;
+            for (Material c : BUILD_CATALOG) if (c == block) { catalog = true; break; }
+            if (!catalog) return;
+            addBuild(block, 64, 20);
+            plugin.persistShop();
+            p.sendMessage(plugin.TAG + ChatColor.GREEN + "已添加兑换物品 " + Mine.cnName(block)
+                    + " ×64（20 积分），可用 /rmine shop build set 调整数量与积分价格");
+            openBuildAdmin(p, m);
+        }
+    }
+
+    private int sellAll(Player p, Mine m) {
+        int sold = 0;
+        double total = 0;
+        for (Material ore : orePrices.keySet()) {
+            int n = count(p, ore);
+            if (n <= 0) continue;
+            double price = orePrices.get(ore) * n;
+            takeItems(p, ore, n);
+            sold += n;
+            total += price;
+        }
+        // 兼容精准采集挖出的矿石方块：按对应矿物单价一起结算
+        for (Material block : Mine.ALL_ORES) {
+            Material ore = Mine.toMineral(block);
+            if (ore == null || !orePrices.containsKey(ore)) continue;
+            int n = count(p, block);
+            if (n <= 0) continue;
+            double price = orePrices.get(ore) * n;
+            takeItems(p, block, n);
+            sold += n;
+            total += price;
+        }
+        if (total > 0) addPoints(p, total, "矿场批量出售 " + sold + " 个矿物");
+        return sold;
+    }
+
+    private boolean takeOne(Player p, Material mat) {
+        for (ItemStack it : p.getInventory().getContents()) {
+            if (it != null && it.getType() == mat && it.getAmount() > 0) {
+                it.setAmount(it.getAmount() - 1);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasItems(Player p, Material mat, int need) {
+        return count(p, mat) >= need;
+    }
+
+    private int count(Player p, Material mat) {
+        int n = 0;
+        for (ItemStack it : p.getInventory().getContents())
+            if (it != null && it.getType() == mat) n += it.getAmount();
+        return n;
+    }
+
+    private void takeItems(Player p, Material mat, int need) {
+        for (ItemStack it : p.getInventory().getContents()) {
+            if (it == null || it.getType() != mat) continue;
+            int take = Math.min(need, it.getAmount());
+            it.setAmount(it.getAmount() - take);
+            need -= take;
+            if (need <= 0) return;
+        }
+    }
+
+    private void giveItems(Player p, Material mat, int amount) {
+        ItemStack stack = markShopItem(new ItemStack(mat, amount));
+        Map<Integer, ItemStack> left = p.getInventory().addItem(stack);
+        if (!left.isEmpty()) {
+            p.getWorld().dropItemNaturally(p.getLocation(), left.values().iterator().next());
+            p.sendMessage(plugin.TAG + ChatColor.YELLOW + "背包已满，多余建材已掉在脚下");
+        }
+    }
+
+    // ==================== GUI ====================
+
+    private void border(Inventory inv) {
+        ItemStack glass = item(Material.LIGHT_BLUE_STAINED_GLASS_PANE, " ");
+        for (int i = 0; i < 54; i++) {
+            int row = i / 9, col = i % 9;
+            if (row == 0 || row == 5 || col == 0 || col == 8) inv.setItem(i, glass);
+        }
+    }
+
+    private ItemStack item(Material m, String title, String... lore) {
+        ItemStack it = new ItemStack(m == null ? Material.STONE : m);
+        ItemMeta meta = it.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(title);
+            meta.setLore(Arrays.asList(lore));
+            it.setItemMeta(meta);
+        }
+        return it;
+    }
+
+    private void openMenu(Player p) {
+        p.closeInventory();
+    }
+
+    /** 游戏内「怎么获得」玩法说明页 */
+    public void openGuide(Player p) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("guide", 0), 54,
+                ChatColor.AQUA + "✦ 怎么获得 · 随机矿场玩法说明");
+        border(inv);
+        inv.setItem(4, item(Material.BOOK, ChatColor.GOLD + "✦ 从进矿场到兑换物品",
+                ChatColor.GRAY + "全部获取路径一览，手机端点选即可"));
+        inv.setItem(19, item(Material.IRON_PICKAXE, ChatColor.AQUA + "1. 怎么进入矿场",
+                ChatColor.WHITE + "输入 /rmine 打开总览菜单，轻点 1-6 档传送",
+                ChatColor.GRAY + "或 /rmine tp <1-6>；/rmine back 返回原地",
+                ChatColor.GREEN + "矿场在独立虚空世界 minevoid，站入口外一格草路挖"));
+        inv.setItem(20, item(Material.DIAMOND_ORE, ChatColor.AQUA + "2. 怎么获得矿物",
+                ChatColor.WHITE + "直接挖矿场里的矿物即可掉落",
+                ChatColor.GRAY + "三种模式: 随机混合 / 指定单一 / 定时轮换",
+                ChatColor.GRAY + "到点自动重新布矿，OP 也可 /rmine reset 立即刷新"));
+        inv.setItem(21, item(Material.LECTERN, ChatColor.AQUA + "3. 怎么获得积分",
+                ChatColor.WHITE + "矿场内部入口左侧「讲台」= 矿物换积分",
+                ChatColor.GRAY + "点开后轻点矿物卖 1 个，或点「一键出售」",
+                ChatColor.GRAY + "/rmine points 查看余额；矿场独立积分，不与其他世界共享"));
+        inv.setItem(22, item(Material.BARREL, ChatColor.AQUA + "4. 怎么获得建筑/工具/其他物品",
+                ChatColor.WHITE + "矿场内部入口右侧「木桶」= 积分换建材/物品",
+                ChatColor.WHITE + "中心金块按钮旁「锻造台」= 积分换工具",
+                ChatColor.GRAY + "镐/斧/铲/剑/弓/桶/鞘翅等都能换，兑换物可带出",
+                ChatColor.GREEN + "首次进入矿场赠送 " + fmt(welcomePoints) + " 积分"));
+        inv.setItem(23, item(Material.GOLD_INGOT, ChatColor.AQUA + "5. 积分还能怎么赚",
+                ChatColor.GRAY + "矿场积分为独立存档，与 GamblerPaper 钱包互不共享",
+                ChatColor.GRAY + "挖矿 → 讲台卖矿 → 木桶/锻造台兑换，自成一整套循环",
+                ChatColor.GREEN + "挖矿卖矿是最直接的来源"));
+        inv.setItem(24, item(Material.STICK, ChatColor.GOLD + "6. OP 怎么获得管理杖",
+                ChatColor.WHITE + "OP 输入 /rmine wand 领取木棍管理杖",
+                ChatColor.GRAY + "点非矿场方块 → 选 1-6 档 → 点一格或框选生成",
+                ChatColor.GRAY + "点矿场方块 → 打开该档管理面板"));
+        inv.setItem(30, item(Material.HOPPER, ChatColor.GOLD + "7. OP 怎么改价格 / 上架物品",
+                ChatColor.WHITE + "点木桶商店 → 「OP 管理兑换物品」",
+                ChatColor.GRAY + "手持任意物品点「添加手持物品」默认 20 积分",
+                ChatColor.GRAY + "轻点物品 +16 数量，长按删除",
+                ChatColor.YELLOW + "/rmine shop build set <物品> <数量> <积分>",
+                ChatColor.YELLOW + "/rmine shop tool set <工具> <数量> <积分>"));
+        inv.setItem(31, item(Material.EMERALD, ChatColor.GOLD + "8. OP 改矿物售价 / 查清单",
+                ChatColor.YELLOW + "/rmine shop score <矿物> <积分>",
+                ChatColor.YELLOW + "/rmine shop list   查看两座商店全部清单",
+                ChatColor.YELLOW + "/rmine shop check  查看 6 档商店坐标"));
+        inv.setItem(25, item(Material.STONE_BUTTON, ChatColor.AQUA + "10. 虚空世界 · 进出物品规则",
+                ChatColor.WHITE + "独立虚空世界 minevoid，有世界边界",
+                ChatColor.GRAY + "中心整片草方块平台，6 条草路两侧有玻璃护栏，停在入口外一格",
+                ChatColor.GRAY + "矿体从草平台向上堆起，人站矿场外一格草路挖；禁怪",
+                ChatColor.GRAY + "两座商店在矿场内部入口两侧；6 条草路中间显示刷新倒计时",
+                ChatColor.GRAY + "中心金块上的按钮点击返回主世界，旁边锻造台是工具商店",
+                ChatColor.RED + "非管理员只能在 1-6 档矿场范围内挖掘/放置，范围外结构受保护",
+                ChatColor.GREEN + "进入矿场: 随身物品与外部插件道具保留",
+                ChatColor.YELLOW + "离开矿场: 矿内挖到的普通物品清空，商店兑换物与外部带入物品保留",
+                ChatColor.GRAY + "积分与钱包完全独立，不与 GamblerPaper 等插件共享"));
+        inv.setItem(33, item(MineBot.BOT_BLOCK, ChatColor.AQUA + "11. 矿场机器人（1-8 级）",
+                ChatColor.WHITE + "木桶商店 →「矿场机器人」或 /rmine bot [1-6]",
+                ChatColor.GRAY + "只能放在 1-6 档矿场区域内（矿场外禁止放），自动挖所属矿场",
+                ChatColor.GREEN + "Lv.1 只能挖石头/煤/铜/铁，升级才解锁钻石等稀有矿",
+                ChatColor.YELLOW + "右键机器人: 领取积分 / 升级 / 收回；/rmine bots 查看"));
+        inv.setItem(32, item(Material.COMPASS, ChatColor.AQUA + "9. 常用命令",
+                ChatColor.YELLOW + "/rmine guide   打开本说明页",
+                ChatColor.YELLOW + "/rmine help    查看全部命令",
+                ChatColor.YELLOW + "/rmine info [1-6]  看尺寸/模式/重置倒计时"));
+        inv.setItem(49, item(Material.ARROW, ChatColor.WHITE + "返回矿场总览"));
+        p.openInventory(inv);
+    }
+
+    /** 矿物换积分商店 */
+    public void openScore(Player p, Mine m) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("score", m.id), 54,
+                ChatColor.GOLD + "[" + m.id + "档] 矿物换积分");
+        border(inv);
+        inv.setItem(4, item(Material.GOLD_BLOCK, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
+                ChatColor.GRAY + "矿场独立积分 · 与 GamblerPaper 钱包完全隔离",
+                ChatColor.YELLOW + "怎么获得积分: 在矿场挖矿 → 点下方矿物或「一键出售」"));
+        inv.setItem(6, item(Material.BOOK, ChatColor.AQUA + "怎么获得 · 玩法说明",
+                ChatColor.GRAY + "矿场 / 矿物 / 积分 / 物品 / 管理杖获取方式"));
+        inv.setItem(45, item(Material.EMERALD_BLOCK, ChatColor.GREEN + "一键出售背包全部矿物",
+                ChatColor.GRAY + "按下方单价结算"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
+        int i = 0;
+        for (Map.Entry<Material, Double> e : orePrices.entrySet()) {
+            if (i >= SLOTS.length) break;
+            Material ore = e.getKey();
+            inv.setItem(SLOTS[i++], item(ore, ChatColor.AQUA + Mine.cnName(ore),
+                    ChatColor.GRAY + ore.name(),
+                    ChatColor.GOLD + "单价: " + fmt(e.getValue()) + " 积分",
+                    ChatColor.WHITE + "背包: " + count(p, ore) + " 个",
+                    ChatColor.YELLOW + "点击出售 1 个"));
+        }
+        p.openInventory(inv);
+    }
+
+    /** 积分换建筑材料商店 */
+    public void openBuild(Player p, Mine m) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("build", m.id), 54,
+                ChatColor.AQUA + "[" + m.id + "档] 积分换物品 / 建筑材料");
+        border(inv);
+        inv.setItem(4, item(Material.BARREL, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
+                ChatColor.GRAY + "积分来源: 左侧讲台卖矿 / 机器人收益",
+                ChatColor.GRAY + "点击物品扣除积分并领取（OP 可增删与定价）"));
+        inv.setItem(5, item(MineBot.BOT_BLOCK, ChatColor.GOLD + "✦ 矿场机器人 · 1-8 级",
+                ChatColor.GRAY + "买下后放到矿场区域内自动挖矿",
+                ChatColor.GREEN + "Lv.1 只能挖石头/煤/铜/铁，升级解锁稀有矿",
+                ChatColor.YELLOW + "点击打开机器人商店"));
+        inv.setItem(6, item(Material.BOOK, ChatColor.AQUA + "怎么获得 · 玩法说明",
+                ChatColor.GRAY + "矿场 / 矿物 / 积分 / 物品 / 管理杖获取方式"));
+        inv.setItem(7, item(Material.HOPPER, ChatColor.GOLD + "OP 管理兑换物品",
+                ChatColor.GRAY + "添加/删除任意物品并定积分"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
+        int i = 0;
+        for (Map.Entry<Material, BuildEntry> e : buildItems.entrySet()) {
+            if (i >= SLOTS.length) break;
+            Material block = e.getKey();
+            BuildEntry en = e.getValue();
+            inv.setItem(SLOTS[i++], item(block, ChatColor.AQUA + Mine.cnName(block) + " ×" + en.amount,
+                    ChatColor.GRAY + block.name(),
+                    ChatColor.GOLD + "价格: " + fmt(en.price) + " 积分",
+                    (balance(p) >= en.price ? ChatColor.GREEN + "● 积分足够" : ChatColor.RED + "○ 积分不足"),
+                    ChatColor.YELLOW + "点击兑换"));
+        }
+        p.openInventory(inv);
+    }
+
+    /** 中心工具商店：积分兑换镐/斧/铲/剑/弓/桶等工具（兑换物带可带出标记） */
+    public void openTool(Player p) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("tool", 0), 54,
+                ChatColor.AQUA + "✦ 中心工具商店 · 积分兑换工具");
+        border(inv);
+        inv.setItem(4, item(Material.SMITHING_TABLE, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
+                ChatColor.GRAY + "首次进入矿场赠送 " + fmt(welcomePoints) + " 积分",
+                ChatColor.GRAY + "点击工具扣除积分并领取（兑换物可带出矿场）"));
+        inv.setItem(6, item(Material.BOOK, ChatColor.AQUA + "怎么获得 · 玩法说明",
+                ChatColor.GRAY + "矿场 / 矿物 / 积分 / 物品 / 管理杖获取方式"));
+        inv.setItem(7, item(Material.HOPPER, ChatColor.GOLD + "OP 管理工具商店",
+                ChatColor.GRAY + "添加/删除工具并定积分"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
+        int i = 0;
+        for (Map.Entry<Material, BuildEntry> e : toolItems.entrySet()) {
+            if (i >= SLOTS.length) break;
+            Material tool = e.getKey();
+            BuildEntry en = e.getValue();
+            inv.setItem(SLOTS[i++], item(tool, ChatColor.AQUA + Mine.cnName(tool)
+                            + (en.amount > 1 ? " ×" + en.amount : ""),
+                    ChatColor.GRAY + tool.name(),
+                    ChatColor.GOLD + "价格: " + fmt(en.price) + " 积分",
+                    (balance(p) >= en.price ? ChatColor.GREEN + "● 积分足够" : ChatColor.RED + "○ 积分不足"),
+                    ChatColor.YELLOW + "点击兑换 · 可带出"));
+        }
+        p.openInventory(inv);
+    }
+
+    /** OP 工具商店管理 */
+    public void openToolAdmin(Player p) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("tool-admin", 0), 54,
+                ChatColor.GOLD + "✦ OP 管理工具商店");
+        border(inv);
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        inv.setItem(1, item(hand.getType().isItem() ? hand.getType() : Material.DIAMOND_PICKAXE,
+                ChatColor.GREEN + "添加手持工具",
+                ChatColor.GRAY + "手持任意工具点此上架（默认 ×1 / 30 积分）",
+                ChatColor.GRAY + "精确设定: /rmine shop tool set <物品> <数量> <积分>"));
+        inv.setItem(4, item(Material.HOPPER, ChatColor.GOLD + "当前 " + toolItems.size() + " 种可兑换工具",
+                ChatColor.WHITE + "轻点 → 数量 +1",
+                ChatColor.RED + "长按 → 下架",
+                ChatColor.GRAY + "改积分: /rmine shop tool set"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "返回工具商店"));
+        int i = 0;
+        for (Map.Entry<Material, BuildEntry> e : toolItems.entrySet()) {
+            if (i >= SLOTS.length) break;
+            Material tool = e.getKey();
+            BuildEntry en = e.getValue();
+            inv.setItem(SLOTS[i++], item(tool, ChatColor.GOLD + Mine.cnName(tool) + " ×" + en.amount,
+                    ChatColor.GOLD + "价格: " + fmt(en.price) + " 积分",
+                    ChatColor.WHITE + "轻点 → 数量 +1",
+                    ChatColor.RED + "长按 → 下架",
+                    ChatColor.GRAY + "改积分: /rmine shop tool set"));
+        }
+        p.openInventory(inv);
+    }
+
+    /** OP 建材管理：轻点 +16 数量，长按删除 */
+    public void openBuildAdmin(Player p, Mine m) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("build-admin", m.id), 54,
+                ChatColor.GOLD + "[" + m.id + "档] OP 管理兑换物品");
+        border(inv);
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        inv.setItem(1, item(hand.getType().isItem() ? hand.getType() : Material.DIAMOND_BLOCK,
+                ChatColor.GREEN + "添加手持物品",
+                ChatColor.GRAY + "手持任意物品点此直接加入（默认 20 积分）",
+                ChatColor.GRAY + "也可点下方常用清单，或用 /rmine shop build set 精确设定"));
+        inv.setItem(3, item(Material.CHEST, ChatColor.GREEN + "常用物品清单",
+                ChatColor.GRAY + "点选快速添加建筑/食物/工具等"));
+        inv.setItem(4, item(Material.HOPPER, ChatColor.GOLD + "当前 " + buildItems.size() + " 种可兑换物品",
+                ChatColor.WHITE + "轻点物品 → 兑换数量 +16",
+                ChatColor.YELLOW + "长按物品 → 删除该物品",
+                ChatColor.GRAY + "定积分: /rmine shop build set <物品> <数量> <积分>"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "返回建材商店"));
+        int i = 0;
+        for (Map.Entry<Material, BuildEntry> e : buildItems.entrySet()) {
+            if (i >= SLOTS.length) break;
+            Material block = e.getKey();
+            BuildEntry en = e.getValue();
+            inv.setItem(SLOTS[i++], item(block, ChatColor.GOLD + Mine.cnName(block) + " ×" + en.amount,
+                    ChatColor.GOLD + "价格: " + fmt(en.price) + " 积分",
+                    ChatColor.WHITE + "轻点 → 数量 +16",
+                    ChatColor.RED + "长按 → 删除",
+                    ChatColor.GRAY + "改积分: /rmine shop build set"));
+        }
+        p.openInventory(inv);
+    }
+
+    /** OP 添加建材选单 */
+    public void openBuildAdd(Player p, Mine m, int page) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("build-add", m.id), 54,
+                ChatColor.GOLD + "[" + m.id + "档] 添加兑换物品");
+        border(inv);
+        inv.setItem(4, item(Material.BARREL, ChatColor.GOLD + "点击添加（默认 64 个 ← 20 积分）",
+                ChatColor.GRAY + "任意物品均可：/rmine shop build set <物品> <数量> <积分>",
+                ChatColor.GRAY + "也可手持物品在管理页点「添加手持物品」"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "返回建材管理"));
+        int i = 0;
+        for (Material block : BUILD_CATALOG) {
+            if (i >= SLOTS.length) break;
+            inv.setItem(SLOTS[i++], item(block,
+                    buildItems.containsKey(block) ? ChatColor.GREEN + "● " + Mine.cnName(block) : ChatColor.AQUA + Mine.cnName(block),
+                    ChatColor.GRAY + block.name(),
+                    ChatColor.YELLOW + "点击添加/重置为 64 个 ← 20 积分"));
+        }
+        p.openInventory(inv);
+    }
+
+    // ==================== 命令 ====================
+
+    /** 解析任意物品材质（含非方块物品与中文名） */
+    private Material parseAny(String raw) {
+        if (raw == null) return null;
+        String key = raw.trim().toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
+        Material m = Material.matchMaterial(key);
+        if (m != null && !m.isLegacy()) return m;
+        m = Mine.parseMaterial(raw, null);
+        return (m != null && !m.isLegacy()) ? m : null;
+    }
+
+    public boolean command(CommandSender s, String[] a) {
+        String sub = a.length >= 2 ? a[1].toLowerCase(Locale.ROOT) : "";
+        if (sub.equals("score")) {
+            if (a.length >= 4) {
+                Material ore = Mine.parseMineral(a[2], null);
+                if (ore == null || !orePrices.containsKey(ore)) {
+                    s.sendMessage(plugin.TAG + ChatColor.RED + "未知矿物: " + a[2]); return true;
+                }
+                try {
+                    double price = Double.parseDouble(a[3]);
+                    if (price <= 0) orePrices.remove(ore);
+                    else orePrices.put(ore, price);
+                    plugin.persistShop();
+                    s.sendMessage(plugin.TAG + ChatColor.GREEN + Mine.cnName(ore)
+                            + (price <= 0 ? " 已从积分商店移除" : " 积分单价 → " + fmt(price)));
+                } catch (NumberFormatException ex) {
+                    s.sendMessage(plugin.TAG + ChatColor.RED + "不是有效数字: " + a[3]);
+                }
+                return true;
+            }
+            if (!(s instanceof Player)) { s.sendMessage("仅玩家可打开商店"); return true; }
+            openScore((Player) s, plugin.mines.get(1));
+            return true;
+        }
+        if (sub.equals("build")) {
+            String op = a.length >= 3 ? a[2].toLowerCase(Locale.ROOT) : "";
+            if (op.equals("add") || op.equals("set")) {
+                if (a.length < 6) {
+                    s.sendMessage(plugin.TAG + ChatColor.RED + "用法: /rmine shop build set <物品> <数量> <积分>");
+                    return true;
+                }
+                Material block = parseAny(a[3]);
+                if (block == null || !block.isItem()) { s.sendMessage(plugin.TAG + ChatColor.RED + "未知物品: " + a[3]); return true; }
+                int amount = parseInt(s, a[4], 1, 1, 1728);
+                if (amount < 0) return true;
+                double price;
+                try { price = Math.max(0, Double.parseDouble(a[5])); }
+                catch (NumberFormatException ex) { s.sendMessage(plugin.TAG + ChatColor.RED + "不是有效积分: " + a[5]); return true; }
+                addBuild(block, amount, price);
+                plugin.persistShop();
+                s.sendMessage(plugin.TAG + ChatColor.GREEN + "兑换物品 " + Mine.cnName(block) + " ×" + amount
+                        + " → " + fmt(price) + " 积分");
+                return true;
+            }
+            if (op.equals("remove") || op.equals("del")) {
+                if (a.length < 4) { s.sendMessage(plugin.TAG + ChatColor.RED + "用法: /rmine shop build remove <物品>"); return true; }
+                Material block = parseAny(a[3]);
+                if (block == null || buildItems.remove(block) == null) {
+                    s.sendMessage(plugin.TAG + ChatColor.RED + "未找到兑换物品: " + a[3]); return true;
+                }
+                plugin.persistShop();
+                s.sendMessage(plugin.TAG + ChatColor.YELLOW + "已移除兑换物品: " + Mine.cnName(block));
+                return true;
+            }
+            if (!(s instanceof Player)) { s.sendMessage("仅玩家可打开商店"); return true; }
+            Player p = (Player) s;
+            Mine m = plugin.mineAt(p.getLocation());
+            if (m == null) m = plugin.mines.get(1);
+            if (plugin.isAdmin(p) && op.equals("admin")) openBuildAdmin(p, m);
+            else openBuild(p, m);
+            return true;
+        }
+        if (sub.equals("tool")) {
+            String op = a.length >= 3 ? a[2].toLowerCase(Locale.ROOT) : "";
+            if (op.equals("set") || op.equals("add")) {
+                if (a.length < 6) {
+                    s.sendMessage(plugin.TAG + ChatColor.RED + "用法: /rmine shop tool set <工具> <数量> <积分>");
+                    return true;
+                }
+                Material tool = parseAny(a[3]);
+                if (tool == null || !tool.isItem()) { s.sendMessage(plugin.TAG + ChatColor.RED + "未知工具: " + a[3]); return true; }
+                int amount = parseInt(s, a[4], 1, 1, 1728);
+                if (amount < 0) return true;
+                double price;
+                try { price = Math.max(0, Double.parseDouble(a[5])); }
+                catch (NumberFormatException ex) { s.sendMessage(plugin.TAG + ChatColor.RED + "不是有效积分: " + a[5]); return true; }
+                addTool(tool, amount, price);
+                plugin.persistShop();
+                s.sendMessage(plugin.TAG + ChatColor.GREEN + "工具商店 " + Mine.cnName(tool) + " ×" + amount
+                        + " → " + fmt(price) + " 积分");
+                return true;
+            }
+            if (op.equals("remove") || op.equals("del")) {
+                if (a.length < 4) { s.sendMessage(plugin.TAG + ChatColor.RED + "用法: /rmine shop tool remove <工具>"); return true; }
+                Material tool = parseAny(a[3]);
+                if (tool == null || toolItems.remove(tool) == null) {
+                    s.sendMessage(plugin.TAG + ChatColor.RED + "未找到工具: " + a[3]); return true;
+                }
+                plugin.persistShop();
+                s.sendMessage(plugin.TAG + ChatColor.YELLOW + "已下架工具: " + Mine.cnName(tool));
+                return true;
+            }
+            if (!(s instanceof Player)) { s.sendMessage("仅玩家可打开工具商店"); return true; }
+            if (plugin.isAdmin((Player) s) && op.equals("admin")) openToolAdmin((Player) s);
+            else openTool((Player) s);
+            return true;
+        }
+        if (sub.equals("check")) {
+            for (Mine m : plugin.mines.values()) {
+                Location pa = scorePos(m), pb = buildPos(m);
+                s.sendMessage(plugin.TAG + ChatColor.AQUA + "[" + m.id + "档] "
+                        + (pa == null ? "世界未加载" : "积分商店 " + pa.getBlockX() + "," + pa.getBlockY() + "," + pa.getBlockZ()
+                            + " (" + pa.getBlock().getType() + ")")
+                        + " | "
+                        + (pb == null ? "世界未加载" : "建材商店 " + pb.getBlockX() + "," + pb.getBlockY() + "," + pb.getBlockZ()
+                            + " (" + pb.getBlock().getType() + ")"));
+            }
+            s.sendMessage(plugin.TAG + ChatColor.GOLD + "中心工具商店 "
+                    + CENTER_TOOL_SHOP.getBlockX() + "," + CENTER_TOOL_SHOP.getBlockY() + "," + CENTER_TOOL_SHOP.getBlockZ()
+                    + " (" + TOOL_BLOCK + ")");
+            return true;
+        }
+        if (sub.equals("list")) {
+            s.sendMessage(plugin.TAG + ChatColor.GOLD + "=== 积分商店（矿物 → 积分）===");
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<Material, Double> e : orePrices.entrySet()) {
+                if (sb.length() > 0) sb.append(ChatColor.GRAY + ", ");
+                sb.append(ChatColor.AQUA).append(Mine.cnName(e.getKey()))
+                  .append(ChatColor.WHITE).append(":").append(fmt(e.getValue()));
+            }
+            s.sendMessage(sb.toString());
+            s.sendMessage(plugin.TAG + ChatColor.AQUA + "=== 积分兑换商店（积分 → 物品）===");
+            for (Map.Entry<Material, BuildEntry> e : buildItems.entrySet()) {
+                BuildEntry en = e.getValue();
+                s.sendMessage(ChatColor.GOLD + fmt(en.price) + " 积分" + ChatColor.GRAY + " → "
+                        + ChatColor.AQUA + Mine.cnName(e.getKey()) + " ×" + en.amount);
+            }
+            s.sendMessage(plugin.TAG + ChatColor.AQUA + "=== 中心工具商店（积分 → 工具）===");
+            for (Map.Entry<Material, BuildEntry> e : toolItems.entrySet()) {
+                BuildEntry en = e.getValue();
+                s.sendMessage(ChatColor.GOLD + fmt(en.price) + " 积分" + ChatColor.GRAY + " → "
+                        + ChatColor.AQUA + Mine.cnName(e.getKey()) + " ×" + en.amount);
+            }
+            return true;
+        }
+        s.sendMessage(plugin.TAG + ChatColor.YELLOW + "/rmine shop score [矿物 积分]  |  /rmine shop build set <物品> <数量> <积分>  |  /rmine shop tool set <工具> <数量> <积分>  |  /rmine shop list");
+        return true;
+    }
+
+    private int parseInt(CommandSender s, String raw, int def, int min, int max) {
+        if (raw == null) return def;
+        try {
+            int v = Integer.parseInt(raw);
+            if (v < min || v > max) {
+                s.sendMessage(plugin.TAG + ChatColor.RED + "数值需在 " + min + " ~ " + max + " 之间");
+                return -1;
+            }
+            return v;
+        } catch (NumberFormatException ex) {
+            s.sendMessage(plugin.TAG + ChatColor.RED + "不是有效数字: " + raw);
+            return -1;
+        }
+    }
+
+    public List<String> tab(String[] a) {
+        List<String> out = new ArrayList<>();
+        if (a.length == 2) out.addAll(Arrays.asList("score", "build", "tool", "list", "check"));
+        else if (a.length == 3 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("tool")))
+            out.addAll(Arrays.asList("set", "add", "remove", "admin"));
+        else if (a.length == 4 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("score") || a[1].equalsIgnoreCase("tool"))) {
+            Collection<Material> mats = a[1].equalsIgnoreCase("score") ? Mine.ALL_MINERALS
+                    : (a[1].equalsIgnoreCase("tool") ? toolItems.keySet() : buildItems.keySet());
+            for (Material m : mats) out.add(m.name());
+        }
+        return out;
+    }
+}

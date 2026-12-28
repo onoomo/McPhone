@@ -7,6 +7,8 @@ import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /**
@@ -25,8 +27,9 @@ object ServerManager {
     // 崩溃自动重启前置位：让紧随的 start() 不重置 restartCount（否则连续崩溃计数永远到不了上限）
     @Volatile private var keepCrashCount = false
     @Volatile private var lastCtx: android.content.Context? = null
+    @Volatile private var gen = 0                 // 每次启动/停止自增，隔离旧进程的输出泵，避免误判崩溃重启
+    @Volatile private var stopDone: CountDownLatch? = null
     private var stdin: PrintWriter? = null
-    private var watcher: Thread? = null
 
     @Volatile var runningId: String? = null
         private set
@@ -42,12 +45,24 @@ object ServerManager {
     fun onLine(cb: (String) -> Unit) { synchronized(listeners) { listeners.add(cb) } }
     fun offLine(cb: (String) -> Unit) { synchronized(listeners) { listeners.remove(cb) } }
 
+    /**
+     * 清除 ANSI 颜色/光标转义（CSI/OSC）与控制字符。
+     * Paper 的 log4j 即使给了 -Dterminal.ansi=false 仍可能吐出 \u001B[33;1m 这类颜色码，
+     * 直接显示在 TextView 里会变成「□[33;1m」；这里在进缓冲与落盘前统一清洗。
+     */
+    private val ansiRe = Regex(
+        "\u001B\\[[0-9;?]*[ -/]*[@-~]|\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B[@-Z\\-_]"
+    )
+    private fun cleanLine(s: String): String =
+        ansiRe.replace(s, "").replace('\r', ' ')
+            .filter { it >= ' ' || it == '\t' }
+
     private fun emit(s: String) {
+        val line = cleanLine(s)
         synchronized(buf) {
-            buf.append(s).append('\n')
+            buf.append(line).append('\n')
             if (buf.length > MAX_BUF) buf.delete(0, buf.length - MAX_BUF)
         }
-        val line = s
         val snapshot = synchronized(listeners) { listeners.toList() }
         snapshot.forEach { try { it(line) } catch (_: Exception) {} }
     }
@@ -112,6 +127,19 @@ object ServerManager {
         return out.toList()
     }
 
+    private fun applyProotEnv(pb: ProcessBuilder, appCtx: android.content.Context, loader: String) {
+        pb.environment()["HOME"] = "/root"
+        pb.environment()["PATH"] = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        pb.environment()["LANG"] = "C.UTF-8"
+        pb.environment()["LC_ALL"] = "C.UTF-8"
+        pb.environment()["TERM"] = "xterm-256color"
+        pb.environment()["PROOT_TMP_DIR"] = Store.runDir.absolutePath
+        pb.environment()["PROOT_LOADER"] = loader
+        pb.environment()["PROOT_DONT_POLLUTE_ROOTFS"] = "1"
+        pb.environment()["PROOT_NO_SECCOMP"] = "1"
+        pb.environment()["LD_LIBRARY_PATH"] = appCtx.applicationInfo.nativeLibraryDir
+    }
+
     /** 启动（异步，进度经 cb 回调）。成功回调 "OK"，失败回调 "ERR:xxx" */
     fun start(ctx: android.content.Context, srv: JSONObject, cb: (String) -> Unit) {
         userStop = false
@@ -121,6 +149,8 @@ object ServerManager {
         val sid = srv.optString("id")
         // 若已有服务器在跑，直接返回，不注册任何备份任务
         if (runningId != null || starting) { cb("ERR:已有服务器在运行"); return }
+        // 快速点「停止」后立刻点「启动」：等上一次强杀收尾完成，避免新旧进程抢端口与 wakeLock
+        stopDone?.let { try { it.await(3, TimeUnit.SECONDS) } catch (_: Exception) {} }
         starting = true
         // 崩溃自动重启/重复 start 会再次走到这里：先移除旧 periodic，保证任意时刻最多一个，
         // 否则旧的 periodic 因自身无条件 postDelayed 会永久每 30 分钟触发，停服后也不停。
@@ -138,15 +168,30 @@ object ServerManager {
         Thread {
             try {
                 val appCtx = ctx.applicationContext
+                // Android 17 targetSdk 37：默认阻断本地网络，需 ACCESS_LOCAL_NETWORK。
+                // 没授权时 Java 服仍可启动，但局域网/基岩客户端连不上，先明确提示。
+                if (android.os.Build.VERSION.SDK_INT >= 37 &&
+                    appCtx.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    emit("· [Android 17] 未授予「局域网访问」权限，同 WiFi 与基岩版将无法连入；请在系统设置→应用权限中开启")
+                }
                 if (!Container.hasProot(appCtx)) throw RuntimeException("proot 未就绪")
                 if (!Store.hasRootfs()) {
                     Container.ensureRootfs(appCtx) { emit("· $it") }
+                } else {
+                    Container.ensureRootfsLibs(appCtx) { emit("· $it") }
                 }
-                val jv = srv.optInt("javaVersion", Container.javaForMc(srv.optString("mcVersion")))
-                if (!Store.hasJdk(jv)) Container.downloadJdk(jv) { emit("· $it") }
                 val dir = Store.serverDir(srv.optString("id"))
                 dir.mkdirs()
-                if (!File(dir, "server.jar").isFile) throw RuntimeException("server.jar 缺失")
+                val serverJar = File(dir, "server.jar")
+                if (!serverJar.isFile) throw RuntimeException("server.jar 缺失")
+                // 不再按 MC 版本号硬编码 Java：直接读 server.jar 的 version.json / class 主版本，
+                // 在已安装 JDK 中选 >= 所需版本的最小者，没有就在线下载对应 JDK（含未来 26+）。
+                val required = AutoUpdate.requiredJava(serverJar)
+                val jv = if (required >= 8) AutoUpdate.pickJdk(required)
+                         else srv.optInt("javaVersion", Container.javaForMc(srv.optString("mcVersion")))
+                if (required >= 8) emit("· 探测到服务端需要 Java $required，选用 Java $jv")
+                if (!Store.hasJdk(jv)) Container.downloadJdk(jv) { emit("· $it") }
                 // eula + 默认配置
                 val eula = File(dir, "eula.txt")
                 if (!eula.exists()) eula.writeText("#Auto\neula=true\n")
@@ -164,29 +209,51 @@ object ServerManager {
                         "online-mode=${srv.optBoolean("onlineMode", false)}\n" +
                         "difficulty=${srv.optString("difficulty", "easy")}\ngamemode=${srv.optString("gamemode", "survival")}\nenable-rcon=false\nspawn-protection=0\nview-distance=6\nsimulation-distance=4\nsync-chunk-writes=false\nuse-native-transport=true\nnetwork-compression-threshold=256\nmax-tick-time=-1\n")
                 }
+                // Paper/Purpur/互通服：关掉 watchdog 与 spark 后台采样，消除 proot 下的假死 dump 与 NaN 刷屏
+                if (Cores.isBukkitLike(srv.optString("core"))) {
+                    try {
+                        val p = File(dir, "server.properties")
+                        if (p.isFile) {
+                            val txt = p.readText()
+                            val tick = Regex("(?m)^max-tick-time\\s*=.*$")
+                            val patched = if (tick.containsMatchIn(txt))
+                                tick.replace(txt, "max-tick-time=-1")
+                            else txt.trimEnd('\n') + "\nmax-tick-time=-1\n"
+                            if (patched != txt) p.writeText(patched)
+                        }
+                        // spark 后台分析器读 /proc 内存指标在 proot 下会得到 NaN，
+                        // 每 5 秒抛 NumberFormatException: Infinite or NaN；关掉后台采样，手动 /spark 仍可用
+                        val sc = File(File(dir, "plugins/spark").apply { mkdirs() }, "config.json")
+                        if (!sc.isFile || !sc.readText().contains("\"backgroundProfiler\"") ||
+                            !sc.readText().contains("false")) {
+                            sc.writeText("{\n  \"_header\": \"spark configuration file - https://spark.lucko.me/docs/Configuration\",\n  \"backgroundProfiler\": false\n}\n")
+                        }
+                    } catch (_: Exception) {}
+                }
                 // 互通服：每次启动校正 Geyser 配置（老版本 App 建的服会写成 Geyser 2.x 不认的旧键名）
                 if (srv.optString("core") == Cores.CROSSPLAY) {
                     try {
-                        // 基岩 26.60+ 只认 NetherNet：老服里的旧 Geyser 先换新版，否则客户端报 149
+                        // 基岩 26.60+ 只认 NetherNet：启动前自动补齐 Geyser / Floodgate 插件
                         Cores.ensureModernGeyser(dir) { emit("· $it") }
                         // 关键：signaling.advertise-addresses 固定成本机局域网 IP。
                         // 留空时 Geyser 通告 STUN 探到的公网地址，手机在 Wi-Fi NAT 后没有端口转发，
                         // 客户端拿到的地址连不上 —— 这就是 Terracotta / InitialConnection-149。
                         val lanIps = localIps()
                         Cores.ensureCrossplayConfig(dir, srv.optBoolean("onlineMode", false), srv.optInt("port", 25565), lanIps)
-                        // 老版本 App 建的互通服没装 ViaVersion：Geyser 以 Java 26.3 连 1.21.x 核心会被拒，
-                        // 表现为基岩玩家能连上服务器但进世界失败，这里自动补齐
+                        // Geyser 2.13.0 以 Java 26.4.1 连后端，老服的 ViaVersion 5.12.1 会被
+                        // "Outdated server! I'm still on 26.x" 拒绝，这里落地 APK 内置的 5.13.2
                         Cores.ensureViaVersion(dir) { emit("· $it") }
-                        // 账号绑定：Floodgate 本地 SQLite 数据库，/linkaccount 绑定 Java 与基岩账号共享数据
-                        Cores.ensureFloodgateLinking(dir) { emit("· $it") }
+                        // 账号绑定：仅在线模式获取官方 SQLite 扩展并开启 /linkaccount；离线模式不需要
+                        Cores.ensureFloodgateLinking(dir, srv.optBoolean("onlineMode", false)) { emit("· $it") }
                         val lanIp = lanIps.firstOrNull() ?: ""
-                        val addrHint = if (lanIp.isNotEmpty()) "$lanIp:19132" else "本机局域网IP:19132"
+                        val addrHint = if (lanIp.isNotEmpty()) lanIp else "本机局域网IP"
                         emit("· 互通配置已校正：基岩双通道（RakNet UDP 19132 + NetherNet）。" +
-                            "同一台手机、同一 WiFi 其他设备，基岩版都填 $addrHint（删掉旧条目重新添加）")
+                            "同机自连在「添加服务器」里地址填 127.0.0.1、端口填 19132；" +
+                            "同 WiFi 其他设备地址填 $addrHint、端口同样填 19132（删旧条目重加，别从好友页进）")
                     } catch (e: Exception) { emit("· 互通配置校正失败：${e.message}") }
                     // 这版 Geyser 支持的基岩版版本区间上限：1.26.40 ~ 该版本都可连（RakNet/NetherNet 双通道）
                     Cores.bedrockVersion(File(dir, "plugins/Geyser-Spigot.jar"))?.let { bv ->
-                        emit("· 基岩版 1.26.40 ~ $bv 均可连接（地址 IP:19132，1.26.60 需网络支持 WebRTC）")
+                        emit("· 基岩版 1.26.40 ~ $bv 均可连接（地址只填 IP、端口单独填 19132；首次连接需点「信任此服务器」）")
                         if (bv != srv.optString("bedrockVersion"))
                             Store.updateServer(srv.optString("id"), JSONObject().put("bedrockVersion", bv))
                     }
@@ -207,55 +274,63 @@ object ServerManager {
                     "-b", "/storage/emulated/0:/storage/emulated/0",
                     "--kill-on-exit",
                     "/opt/jdk-$jv/bin/java", "-Xms${mem}M", "-Xmx${mem}M",
-                    "-Dfile.encoding=UTF-8", "-Dterminal.jline=false", "-Dterminal.ansi=true",
+                    // stdin/stdout/stderr 全链路锁 UTF-8：proot 里没有 C.UTF-8 locale 时
+                    // System.in 会退回 ASCII，导致快捷指令「say 服务器开服啦」变成「??????」
+                    "-Dfile.encoding=UTF-8", "-Dstdin.encoding=UTF-8",
+                    "-Dterminal.jline=false", "-Dterminal.ansi=false",
+                    "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
+                    "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+                    "-Dlog4j.skipJansi=true", "-Djansi.stripeansi=true",
                     "-Dlog4j2.formatMsgNoLookups=true"
                 ) + flags.split(Regex("\\s+")).filter { it.isNotBlank() } +
                     listOf("-jar", "server.jar", "nogui")
 
                 emit("· 启动：Java $jv / ${mem}MB / ${srv.optString("core")} ${srv.optString("mcVersion")}")
-                synchronized(this) {
+                val myGen = synchronized(this) {
                     val pb = ProcessBuilder(cmd)
                     pb.redirectErrorStream(true)
-                    pb.environment()["HOME"] = "/root"
-                    pb.environment()["PATH"] = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                    pb.environment()["LANG"] = "C.UTF-8"
-                    pb.environment()["LC_ALL"] = "C.UTF-8"
-                    pb.environment()["TERM"] = "xterm-256color"
-                    pb.environment()["PROOT_TMP_DIR"] = Store.runDir.absolutePath
-                    pb.environment()["PROOT_LOADER"] = loader
-                    pb.environment()["PROOT_DONT_POLLUTE_ROOTFS"] = "1"
-                    pb.environment()["PROOT_NO_SECCOMP"] = "1"
-                    pb.environment()["LD_LIBRARY_PATH"] = appCtx.applicationInfo.nativeLibraryDir
+                    applyProotEnv(pb, appCtx, loader)
                     proc = pb.start()
                     runningId = srv.optString("id")
-                    stdin = PrintWriter(proc!!.outputStream, true)
+                    // 显式 UTF-8，避免依赖 Android 默认字符集导致中文命令变问号
+                    stdin = PrintWriter(java.io.OutputStreamWriter(proc!!.outputStream, Charsets.UTF_8), true)
                     // 记住"这个服应该在跑"：前台服务被系统重建时靠它自动恢复
                     ServerService.markRunning(appCtx, srv.optString("id"))
                     UiBus.post()
+                    ++gen
                 }
                 cb("OK")
                 // 基岩端口启动自检：延迟扫描控制台，汇总 Geyser 关键日志，方便排查"基岩连不上"
                 if (srv.optString("core") == Cores.CROSSPLAY) summarizeGeyserLog()
                 // 输出泵 + logs/console.log 镜像（参照物同款）
                 val logFile = File(dir, "logs/console.log").apply { parentFile?.mkdirs(); if (!exists()) writeText("") }
-                val logOut = java.io.BufferedWriter(java.io.OutputStreamWriter(java.io.FileOutputStream(logFile, true)))
+                val logOut = java.io.BufferedWriter(java.io.OutputStreamWriter(java.io.FileOutputStream(logFile, true), Charsets.UTF_8))
                 val p = proc!!
+                val startMs = System.currentTimeMillis()
                 val t = Thread {
+                    var serverReady = false
                     try {
                         BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).use { r ->
                             while (true) {
                                 val l = r.readLine() ?: break
                                 emit(l)
-                                try { logOut.write(l); logOut.newLine(); logOut.flush() } catch (_: Exception) {}
+                                // 服务端完整启动：取消 Geyser 自动更新回滚待定标记
+                                if (l.contains("Done (")) {
+                                    serverReady = true
+                                    AutoUpdate.clearGeyserRollback(File(dir, "plugins"))
+                                }
+                                try { logOut.write(cleanLine(l)); logOut.newLine(); logOut.flush() } catch (_: Exception) {}
                             }
                         }
                     } catch (_: Exception) {}
                     val code = try { p.waitFor(); p.exitValue() } catch (e: Exception) {
-                        try { p.destroyForcibly(); p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+                        try { p.destroyForcibly(); p.waitFor(5, TimeUnit.SECONDS) } catch (_: Exception) {}
                         -1
                     }
                     emit("· 进程已退出 exit=$code")
                     UiBus.post()
+                    // 本轮已被 stop() 接管或已启动新进程：旧输出泵不得再改 runningId / 触发自动重启
+                    if (myGen != gen) return@Thread
                     // 137 = SIGKILL：后台挂久了 java 子进程被 LMK 回收就是它。
                     // 旧代码把 137 排除在「崩溃」之外，结果被系统杀掉后永不自动重启，
                     // 而前台服务还活着、通知照常显示 —— 典型现象就是「通知在，但连不上」。
@@ -263,6 +338,11 @@ object ServerManager {
                     val crashed = !userStop && runningId == srv.optString("id") &&
                         code != 0 && code != 143
                     if (killedBySystem) emit("· 服务器被系统回收（exit=137），正在恢复 …")
+                    // 自动更新 Geyser 后若启动 90 秒内即崩，自动恢复上一个可用构建
+                    if (crashed && !serverReady && System.currentTimeMillis() - startMs < 90_000 &&
+                        srv.optString("core") == Cores.CROSSPLAY && AutoUpdate.rollbackGeyserIfNeeded(dir)) {
+                        emit("· 新 Geyser 构建启动失败，已自动回滚到上一个可用版本")
+                    }
                     synchronized(this) {
                         if (runningId == srv.optString("id")) {
                             runningId = null; stdin = null; proc = null
@@ -314,33 +394,62 @@ object ServerManager {
     }
 
     /**
-     * 基岩启动自检：Geyser 在 proot 受限环境里常因 NetherNet/WebRTC 初始化失败而整个基岩模块起不来，
-     * 表现就是"Java 版能连、所有基岩版都连不上"，但用户看不到根因。这里延迟扫描控制台，
-     * 把 Geyser 相关关键日志汇总打印，让问题一眼可见。
+     * 基岩启动自检：等到服务端 `Done (` 之后再看 Geyser 的 RakNet / NetherNet 启动结果。
+     * 旧版固定 25 秒就扫，Paper 26.2 实际要 60 秒以上才加载完 Geyser，必然误报
+     * 「信令未启动」；且旧版把别的插件 jar 报错也算进 Geyser 头上。这里改成：
+     * 1) 轮询等 `Done (`，最多 150 秒；2) 再给 Geyser 12 秒完成注册与端口绑定；
+     * 3) 只统计 Geyser 自己的日志行，不再被无关插件的 ERROR 带偏。
      */
     private fun summarizeGeyserLog() {
         Thread {
-            try { Thread.sleep(25_000) } catch (_: Exception) {}
+            val myGen = gen
+            val deadline = System.currentTimeMillis() + 150_000
+            while (System.currentTimeMillis() < deadline && myGen == gen && !userStop) {
+                if (consoleText().contains("Done (")) break
+                try { Thread.sleep(2000) } catch (_: Exception) { break }
+            }
+            try { Thread.sleep(12_000) } catch (_: Exception) {}
+            if (myGen != gen || userStop) return@Thread
             val txt = consoleText()
-            val keys = listOf("Geyser", "RakNet", "Bedrock", "bedrock", "NetherNet", "signaling",
-                "ERROR", "Exception", "WARN", "listening", "to bind", "bind",
-                "Failed", "address already in use", "Unsupported", "19132")
-            val lines = txt.lines().filter { l -> keys.any { k -> l.contains(k, ignoreCase = true) } }
+            // 只取 Geyser 自身的日志行，排除 App 自己 emit 的提示（含 RakNet/NetherNet 字样）
+            val lines = txt.lines().filter { l ->
+                val s = l.trimStart()
+                if (s.startsWith("·") || s.contains("[基岩诊断]")) return@filter false
+                s.contains("[Geyser-Spigot]", true) || s.contains("[Geyser]", true) ||
+                    s.contains("NetherNet", true) || s.contains("RakNet", true)
+            }
             if (lines.isEmpty()) {
                 emit("· [基岩诊断] 控制台未出现任何 Geyser 相关日志 —— 插件可能未加载（检查 plugins/ 目录与启动报错）")
                 return@Thread
             }
-            emit("· [基岩诊断] Geyser 关键日志摘要：")
-            lines.takeLast(25).forEach { emit("    $it") }
-            val hasErr = lines.any { it.contains("ERROR", true) || it.contains("Exception", true) }
-            val hasBind = lines.any { it.contains("bind", true) || it.contains("address already in use", true) }
-            val hasSignal = lines.any { it.contains("signaling", true) && it.contains("started", true) }
+            // 只按日志级别判错，WARN（如 Brigadier 命令补全警告）不算报错
+            fun isError(l: String) =
+                (l.contains("ERROR]:", true) || l.contains("[ERROR]", true) ||
+                    l.contains("FATAL", true) || l.contains("Exception in thread", true)) &&
+                    !l.contains("Failed to initialize Brigadier support", true)
+            val key = lines.filter { l ->
+                isError(l) || l.contains("Started Geyser", true) || l.contains("signaling", true) ||
+                    l.contains("NetherNet", true) || l.contains("to bind", true) ||
+                    l.contains("address already in use", true) || l.contains("Done (", true)
+            }
+            emit("· [基岩诊断] Geyser 关键日志：")
+            key.takeLast(12).forEach { emit("    $it") }
+            val hasErr = lines.any { isError(it) }
+            val hasBind = lines.any {
+                it.contains("Failed to bind", true) || it.contains("address already in use", true)
+            }
+            val hasSignal = lines.any {
+                it.contains("Started Geyser on UDP port 19132", true) ||
+                    it.contains("Built-in signaling started", true) ||
+                    it.contains("NetherNet on UDP port 19133", true) ||
+                    it.contains("Run /geyser help", true)
+            }
             when {
-                hasBind -> emit("· [基岩诊断] 检测到端口绑定失败 —— 19132 可能已被占用，需换端口或关掉占用者")
-                hasErr && !hasSignal -> emit("· [基岩诊断] Geyser 报错且信令未启动 —— 基岩连不上的根因在以上日志里")
-                !hasSignal -> emit("· [基岩诊断] 未检测到信令启动日志（Built-in signaling started）—— 基岩客户端无法发起连接")
-                hasErr -> emit("· [基岩诊断] 信令已启动但有报错；若基岩仍卡「正在连接」，把以上摘要发给开发者")
-                else -> emit("· [基岩诊断] Geyser 已启动且无明显报错；若基岩仍卡「正在连接」，多为 WebRTC 媒体层在 proot 下受限")
+                hasBind -> emit("· [基岩诊断] 端口绑定失败 —— 19132/19133 已被占用，需换端口或关掉占用者")
+                hasSignal && hasErr -> emit("· [基岩诊断] Geyser 已启动但有报错；基岩仍连不上时把上面 ERROR 发给开发者")
+                hasSignal -> emit("· [基岩诊断] Geyser 启动正常（RakNet UDP 19132 + NetherNet）；连不上请核对：地址栏只填 IP、端口栏填 19132；同机填 127.0.0.1；不从好友页进并点「信任此服务器」")
+                hasErr -> emit("· [基岩诊断] Geyser 报错且未见启动成功日志 —— 根因在以上 ERROR 里")
+                else -> emit("· [基岩诊断] 未见 Geyser 启动成功日志，请检查 plugins/Geyser-Spigot.jar 与 config.yml")
             }
         }.apply { isDaemon = true }.start()
     }
@@ -371,27 +480,52 @@ object ServerManager {
         }.start()
     }
 
-    fun stop(): Boolean {
+    /**
+     * 立即停止：点下「停止」的同一时刻就清空 runningId/UI 状态，不再等进程退出泵。
+     * 后台只给 Paper 1.5 秒保存世界，超时直接强杀（proot --kill-on-exit 会连带收掉 java）。
+     * 停服时不再触发整目录 zip 备份——它会和世界保存抢 IO，且备份到写了一半的存档；
+     * 定时备份仍每 30 分钟在正常运行期间执行。
+     * @param wait 删除服务器等场景需要等进程真正退出后再操作文件
+     */
+    fun stop(wait: Boolean = false): Boolean {
         userStop = true
+        gen++   // 让旧输出泵失效，不会把本次主动停止误判为崩溃重启
         backupRunnable?.let { backupHandler.removeCallbacks(it) }; backupRunnable = null
-        autoBackup(runningId ?: "")
         lastCtx?.let { ServerService.clearRunning(it) }
         val ok = send("stop")
-        // 优雅停止给 4 秒，超时强杀（proot + java 一起收）
+        val p = synchronized(this) {
+            val cur = proc
+            stdin = null
+            runningId = null
+            UiBus.post()
+            cur
+        }
+        val latch = CountDownLatch(1)
+        stopDone = latch
         Thread {
-            val p = proc
-            if (p != null) {
-                try { p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
-                if (p.isAlive) {
-                    try {
-                        p.destroy()
-                        p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
-                    } catch (_: Exception) {}
-                    if (p.isAlive) p.destroyForcibly()
+            try {
+                if (p != null) {
+                    // 仅给 1.5 秒优雅保存；Geyser/WebRTC 报错卡住时不再干等 4 秒
+                    val exited = try { p.waitFor(1500, TimeUnit.MILLISECONDS) } catch (_: Exception) { false }
+                    if (!exited) {
+                        p.destroyForcibly()
+                        try { p.waitFor(2000, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+                    }
                 }
-                try { p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+            } catch (_: Exception) {}
+            synchronized(this) {
+                if (proc === p) proc = null
+                try { wakeLock?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
+                wakeLock = null
             }
-        }.start()
+            emit("· 服务器已停止")
+            UiBus.post()
+            stopDone = null
+            latch.countDown()
+        }.apply { isDaemon = true }.start()
+        if (wait) {
+            try { latch.await(4, TimeUnit.SECONDS) } catch (_: Exception) {}
+        }
         return ok
     }
 

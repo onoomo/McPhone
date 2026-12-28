@@ -1,0 +1,17 @@
+name: GamblerPaper
+version: 1.2.0
+main: me.limesugar.gambler.GamblerPaper
+api-version: '26.4'
+description: Gambler-like shop, jobs, unlocks, insurance and minigames for Paper + Geyser crossplay servers
+commands:
+  gambler:
+    description: Gambler 玩法主命令
+    aliases: [gamble, xdl]
+    usage: /gambler [menu|shop|unlock|help|bal|top|job|slot|roulette|craft|aura|stock|race|game|reload]
+permissions:
+  gambler.use:
+    description: 使用 Gambler 玩法
+    default: true
+  gambler.admin:
+    description: 管理 Gambler 经济与开关
+    default: op

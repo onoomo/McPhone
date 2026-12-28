@@ -59,15 +59,16 @@ object SettingsUi {
         host.addView(section(a, "Java 运行时"))
         val jc = Ui.card(a)
         jc.setPadding(Ui.px(a, 18), Ui.px(a, 14), Ui.px(a, 18), Ui.px(a, 16))
-        jc.addView(Ui.text(a, "内置 5 个 LTS 版本，创建服务器时按 MC 版本自动匹配。按需下载，用不到的不占空间。", 13f, a.getColor(R.color.text_sub)))
-        for (v in intArrayOf(8, 11, 17, 21, 25)) {
+        jc.addView(Ui.text(a, "自动探测 server.jar 所需 Java 版本并按需下载；内置 LTS 可离线使用，新版本从 Adoptium 获取。", 13f, a.getColor(R.color.text_sub)))
+        val jdkList = Container.knownJdks()
+        for (v in jdkList) {
             val installed = Store.hasJdk(v)
             val row = Ui.linear(a, false)
             row.gravity = Gravity.CENTER_VERTICAL
             row.setPadding(0, Ui.px(a, 14), 0, Ui.px(a, 14))
             val col = Ui.linear(a, true)
             col.addView(Ui.text(a, "Java $v", 16f, a.getColor(R.color.text), true))
-            val d = Ui.text(a, Container.jdkDesc[v] ?: "", 12f, a.getColor(R.color.text_sub))
+            val d = Ui.text(a, Container.jdkDesc[v] ?: "新版服务端自动匹配", 12f, a.getColor(R.color.text_sub))
             d.setPadding(0, Ui.px(a, 2), 0, 0)
             col.addView(d)
             row.addView(col, Ui.lp(0, -2, 1f))
@@ -88,7 +89,7 @@ object SettingsUi {
             rp.setPadding(0, 0, 0, Ui.px(a, 4))
             jc.addView(rp)
             rowProgs[v] = rp
-            if (v != 25) {
+            if (v != jdkList.last()) {
                 val line = View(a)
                 line.setBackgroundColor(a.getColor(R.color.line))
                 jc.addView(line, Ui.lp(-1, Ui.px(a, 1)))
@@ -131,7 +132,12 @@ object SettingsUi {
             androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
                 if (on) androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
                 else androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO)
-            a.recreate()
+            // setDefaultNightMode 本身会触发 Activity 重建；只在 uiMode 尚未生效时兜底重建，
+            // 避免双重 recreate 造成深浅色资源错位。
+            val want = if (on) android.content.res.Configuration.UI_MODE_NIGHT_YES
+            else android.content.res.Configuration.UI_MODE_NIGHT_NO
+            if ((a.resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK) != want) a.recreate()
         }
         sw.layoutParams = Ui.lp(Ui.px(a, 46), Ui.px(a, 26))
         trow.addView(sw)
@@ -147,7 +153,7 @@ object SettingsUi {
         val sp = a.getSharedPreferences("app", 0)
         e.setText(sp.getString("jvm_flags", ServerManager.DEFAULT_FLAGS))
         e.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12f)
-        e.setTextColor(Color.parseColor("#3A3E3C"))
+        e.setTextColor(a.getColor(R.color.text))
         e.typeface = android.graphics.Typeface.MONOSPACE
         e.setBackgroundResource(R.drawable.bg_console)
         e.setPadding(Ui.px(a, 14), Ui.px(a, 10), Ui.px(a, 14), Ui.px(a, 10))

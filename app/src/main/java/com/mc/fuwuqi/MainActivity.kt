@@ -1,8 +1,8 @@
 package com.mc.fuwuqi
 
-import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -12,23 +12,22 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.mc.fuwuqi.ui.BiliBottomBar
+import com.mc.fuwuqi.ui.GlassEngine
 import org.json.JSONObject
 
-/** 首页：标题去白 + 右上角新建 + 底部两胶囊（服务端 / 设置，设置内嵌直接显示） */
+/**
+ * 主界面：3 项悬浮低栏（服务端 / 新建 / 我的）+ 玻璃框卡片 + 顶部柔和渐变背景。
+ * 保留 McPhone 全部业务逻辑（服务器存储 / 容器 / 权限门 / 崩溃钩子 / UiBus）。
+ */
 class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
-    private lateinit var body: LinearLayout
+    private lateinit var root: LinearLayout
+    private lateinit var pages: FrameLayout
+    private lateinit var bottomBar: BiliBottomBar
+    private lateinit var serverBody: LinearLayout
     private lateinit var settingsHost: LinearLayout
-    private lateinit var serverPage: ScrollView
-    private lateinit var settingsPage: ScrollView
-    private lateinit var tabServer: LinearLayout
-    private lateinit var tabSet: LinearLayout
-    private var tab = TAB_SERVER
-
-    companion object {
-        private const val TAB_SERVER = 0
-        private const val TAB_SETTINGS = 1
-    }
+    private var tab = BiliBottomBar.TAB_SERVERS
 
     override fun onCreate(b: Bundle?) {
         androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
@@ -36,61 +35,112 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
             else androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO)
         super.onCreate(b)
+        // 让 AppCompat 先把 uiMode 应用到当前 Resources，再构建任何 View，
+        // 避免切换深浅色时「背景取日间、卡片文字取夜间」的竞态（Android 17 更易触发）。
+        delegate.applyDayNight()
         installCrashHook()
-        val root = Ui.linear(this, true)
-        root.setBackgroundColor(getColor(R.color.bg))
 
-        // 顶部：标题（去掉上方空白）+ 右上角「新建」胶囊
-        val head = Ui.linear(this, false)
-        head.setPadding(Ui.px(this, 22), Ui.px(this, 14), Ui.px(this, 22), Ui.px(this, 4))
-        head.gravity = Gravity.CENTER_VERTICAL
-        val titleCol = Ui.linear(this, true)
-        titleCol.addView(Ui.text(this, "MC开服", 30f, getColor(R.color.text), true))
-        val tag = Ui.text(this, getString(R.string.tagline), 14f, getColor(R.color.text_sub))
-        tag.setPadding(0, Ui.px(this, 4), 0, 0)
-        titleCol.addView(tag)
-        head.addView(titleCol, Ui.lp(0, -2, 1f))
-        // 右上角新建：浅绿圆底 + 绿加号
-        val newPill = android.widget.FrameLayout(this)
-        newPill.setBackgroundResource(R.drawable.bg_circle_pale)
-        val newIv = ImageView(this)
-        newIv.setImageResource(R.drawable.ic_plus)
-        newIv.setColorFilter(getColor(R.color.green))
-        val nip = android.widget.FrameLayout.LayoutParams(Ui.px(this, 22), Ui.px(this, 22))
-        nip.gravity = Gravity.CENTER
-        newPill.addView(newIv, nip)
-        newPill.setOnClickListener { startActivity(Intent(this, NewServerActivity::class.java)) }
-        head.addView(newPill, Ui.lp(Ui.px(this, 42), Ui.px(this, 42)))
+        root = Ui.linear(this, true)
+        // 用配置感知的 XML drawable（引用 @color/bg_top 等）铺满整屏：
+        // 主题切换后背景会自动跟随 values-night，不会像代码里一次性取色的 GradientDrawable 那样滞留旧色。
+        root.setBackgroundResource(R.drawable.bg_window)
 
-        // 内容区：服务端列表 / 设置（FrameLayout 叠加，切换可见）
-        body = Ui.linear(this, true)
-        body.setPadding(Ui.px(this, 22), Ui.px(this, 12), Ui.px(this, 22), Ui.px(this, 12))
-        serverPage = Ui.scroll(this)
-        serverPage.addView(body, ViewGroup.LayoutParams(-1, -2))
+        pages = FrameLayout(this)
+        root.addView(pages, Ui.lp(-1, 0, 1f))
+        bottomBar = BiliBottomBar(this) { switchTab(it) }
+        root.addView(bottomBar, Ui.lp(-1, -2))
 
-        settingsHost = Ui.linear(this, true)
-        settingsHost.setPadding(Ui.px(this, 20), Ui.px(this, 12), Ui.px(this, 20), Ui.px(this, 24))
-        settingsPage = Ui.scroll(this)
-        settingsPage.addView(settingsHost, ViewGroup.LayoutParams(-1, -2))
-
-        val content = FrameLayout(this)
-        content.addView(serverPage, FrameLayout.LayoutParams(-1, -1))
-        content.addView(settingsPage, FrameLayout.LayoutParams(-1, -1))
-        settingsPage.visibility = View.GONE
-
-        val bottom = buildBottomBar()
-
-        root.addView(head)
-        root.addView(content, Ui.lp(-1, 0, 1f))
-        root.addView(bottom)
-        // 授权门：无存储权限先显示应用内授权页（参照物同款）
+        buildPages()
         if (!Ui.needStorageSilent(this)) {
             setContentView(permPage())
+            applyEdgeToEdge()
             return
         }
         setContentView(root)
+        applyEdgeToEdge()
         autoExtractContainer()
-        switchTab(TAB_SERVER)
+        switchTab(BiliBottomBar.TAB_SERVERS)
+        // Android 17 (API 37)：ACCESS_LOCAL_NETWORK 运行时申请
+        if (android.os.Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf("android.permission.ACCESS_LOCAL_NETWORK"), 37)
+        }
+    }
+
+    /**
+     * Android 17 (API 37) 本地网络保护：拒绝 ACCESS_LOCAL_NETWORK 会让局域网联机与
+     * Geyser 基岩信令被系统拦截，这里给出明确补救入口，而不是让用户对着「连不上」猜原因。
+     */
+    override fun onRequestPermissionsResult(req: Int, perms: Array<String>, grants: IntArray) {
+        super.onRequestPermissionsResult(req, perms, grants)
+        if (req != 37) return
+        val ok = grants.isNotEmpty() && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!ok) Ui.toast(this, "未授予「局域网访问」权限：同 WiFi 联机与基岩版将连不上，可在系统设置→应用权限中开启")
+    }
+
+    private fun buildPages() {
+        val serverScroll = Ui.scroll(this)
+        serverBody = Ui.linear(this, true).apply {
+            setPadding(Ui.px(this@MainActivity, 12), Ui.px(this@MainActivity, 12),
+                Ui.px(this@MainActivity, 12), Ui.px(this@MainActivity, 92))
+        }
+        serverScroll.addView(serverBody, ViewGroup.LayoutParams(-1, -2))
+        pages.addView(serverScroll, FrameLayout.LayoutParams(-1, -1))
+
+        val createScroll = Ui.scroll(this)
+        val createBody = Ui.linear(this, true).apply {
+            setPadding(Ui.px(this@MainActivity, 12), Ui.px(this@MainActivity, 12),
+                Ui.px(this@MainActivity, 12), Ui.px(this@MainActivity, 92))
+        }
+        buildCreatePage(createBody)
+        createScroll.addView(createBody, ViewGroup.LayoutParams(-1, -2))
+        pages.addView(createScroll, FrameLayout.LayoutParams(-1, -1))
+
+        val settingsScroll = Ui.scroll(this)
+        settingsHost = Ui.linear(this, true).apply {
+            setPadding(Ui.px(this@MainActivity, 12), Ui.px(this@MainActivity, 12),
+                Ui.px(this@MainActivity, 12), Ui.px(this@MainActivity, 92))
+        }
+        settingsScroll.addView(settingsHost, ViewGroup.LayoutParams(-1, -2))
+        pages.addView(settingsScroll, FrameLayout.LayoutParams(-1, -1))
+        for (i in 0 until pages.childCount) {
+            pages.getChildAt(i).visibility = if (i == BiliBottomBar.TAB_SERVERS) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun buildCreatePage(host: LinearLayout) {
+        host.addView(Ui.text(this, "选择服务器类型", 20f, getColor(R.color.text), true).apply {
+            setPadding(Ui.px(this@MainActivity, 8), Ui.px(this@MainActivity, 6), 0, Ui.px(this@MainActivity, 10))
+        })
+        val items = listOf(
+            arrayOf(Cores.VANILLA, "纯净服 Vanilla", "原版服务端，最贴近官方体验", "适合纯净生存、原版红石"),
+            arrayOf(Cores.PAPER, "插件服 Paper", "高性能核心，支持 Bukkit / Paper 插件", "适合 Essentials、WorldEdit 等"),
+            arrayOf(Cores.PURPUR, "插件服 Purpur", "Paper 优化分支，性能与可配置项更多", "适合追求优化与自定义玩法"),
+            arrayOf(Cores.CROSSPLAY, "互通服 Geyser", "Java 版 + 基岩版同服联机", "手机基岩与电脑 Java 一起玩"),
+        )
+        items.forEach { (core, title, desc, tip) ->
+            val card = Ui.card(this)
+            card.setPadding(Ui.px(this@MainActivity, 18), Ui.px(this@MainActivity, 16), Ui.px(this@MainActivity, 18), Ui.px(this@MainActivity, 16))
+            val row = Ui.linear(this, false)
+            row.gravity = Gravity.CENTER_VERTICAL
+            val col = Ui.linear(this, true)
+            col.addView(Ui.text(this, title, 17f, getColor(R.color.text), true))
+            col.addView(Ui.text(this, desc, 13f, getColor(R.color.text_sub)).apply {
+                setPadding(0, Ui.px(this@MainActivity, 4), 0, 0)
+            })
+            col.addView(Ui.text(this, tip, 12f, getColor(R.color.green)).apply {
+                setPadding(0, Ui.px(this@MainActivity, 6), 0, 0)
+            })
+            row.addView(col, Ui.lp(0, -2, 1f))
+            row.addView(Ui.text(this, "去创建 ›", 14f, getColor(R.color.green), true))
+            // 按所选类型准确进入对应核心的版本列表
+            row.setOnClickListener {
+                startActivity(Intent(this, NewServerActivity::class.java).putExtra("core", core))
+            }
+            card.addView(row)
+            host.addView(card, Ui.lp(-1, -2).apply { bottomMargin = Ui.px(this@MainActivity, 12) })
+        }
     }
 
     private var permShown = false
@@ -99,34 +149,34 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         permShown = true
         val c = Ui.linear(this, true)
         c.setBackgroundColor(getColor(R.color.bg))
-        c.gravity = android.view.Gravity.CENTER
-        val pad = Ui.px(this, 32)
+        c.gravity = Gravity.CENTER
+        val pad = Ui.px(this@MainActivity, 32)
         c.setPadding(pad, pad, pad, pad)
-        val icon = android.widget.ImageView(this)
+        val icon = ImageView(this)
         icon.setImageResource(R.mipmap.ic_launcher)
-        icon.scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-        c.addView(icon, Ui.lp(Ui.px(this, 96), Ui.px(this, 96)))
+        icon.scaleType = ImageView.ScaleType.FIT_CENTER
+        c.addView(icon, Ui.lp(Ui.px(this@MainActivity, 96), Ui.px(this@MainActivity, 96)))
         val t = Ui.text(this, "MC开服", 24f, getColor(R.color.text), true)
-        t.gravity = android.view.Gravity.CENTER
-        t.setPadding(0, Ui.px(this, 20), 0, Ui.px(this, 8))
+        t.gravity = Gravity.CENTER
+        t.setPadding(0, Ui.px(this@MainActivity, 20), 0, Ui.px(this@MainActivity, 8))
         c.addView(t)
         val sub = Ui.text(this, "开服前需要「所有文件访问权限」\n用于存放服务器文件、解压容器和运行核心", 15f, getColor(R.color.text_sub))
-        sub.gravity = android.view.Gravity.CENTER
+        sub.gravity = Gravity.CENTER
         c.addView(sub)
         val btn = Ui.text(this, "授予权限", 17f, Color.WHITE, true)
-        btn.gravity = android.view.Gravity.CENTER
+        btn.gravity = Gravity.CENTER
         btn.setBackgroundResource(R.drawable.bg_btn_green)
-        val bp = Ui.lp(-1, Ui.px(this, 52))
-        bp.topMargin = Ui.px(this, 36)
+        val bp = Ui.lp(-1, Ui.px(this@MainActivity, 52))
+        bp.topMargin = Ui.px(this@MainActivity, 36)
         c.addView(btn, bp)
         btn.setOnClickListener {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 try {
-                    startActivity(android.content.Intent(
+                    startActivity(Intent(
                         android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION,
                         android.net.Uri.parse("package:$packageName")))
                 } catch (e: Exception) {
-                    startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 }
             }
         }
@@ -149,39 +199,30 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     }
 
     private fun refreshCurrent() {
-        if (tab == TAB_SETTINGS) SettingsUi.render(settingsHost, this) else render()
+        when (tab) {
+            BiliBottomBar.TAB_SERVERS -> render()
+            BiliBottomBar.TAB_ME -> SettingsUi.render(settingsHost, this)
+            else -> {}
+        }
+        GlassEngine.bindPage(root)
     }
 
     private fun switchTab(t: Int) {
         tab = t
-        val server = t == TAB_SERVER
-        serverPage.visibility = if (server) View.VISIBLE else View.GONE
-        settingsPage.visibility = if (server) View.GONE else View.VISIBLE
-        // 胶囊选中态：选中浅绿圆底 + 绿字，未选中透明 + 灰字
-        styleTab(tabServer, server)
-        styleTab(tabSet, !server)
-        refreshCurrent()
-    }
-
-    private fun styleTab(t: LinearLayout, active: Boolean) {
-        val pill = t.getChildAt(0)
-        if (pill is android.widget.FrameLayout) {
-            if (active) pill.setBackgroundResource(R.drawable.bg_circle_pale)
-            else pill.setBackgroundResource(0)
+        for (i in 0 until pages.childCount) {
+            pages.getChildAt(i).visibility = if (i == t) View.VISIBLE else View.GONE
         }
-        val tv = t.getChildAt(1)
-        if (tv is TextView) tv.setTextColor(getColor(if (active) R.color.green else R.color.text_sub))
-        val iv = (pill as? android.widget.FrameLayout)?.getChildAt(0)
-        if (iv is ImageView) iv.setColorFilter(getColor(if (active) R.color.green else R.color.text_sub))
+        bottomBar.select(t, notify = false)
+        refreshCurrent()
     }
 
     fun render() {
         Store.ensureDirs()
-        body.removeAllViews()
+        serverBody.removeAllViews()
         addPermCard()
         if (ServerManager.runningId != null) {
             val cur = Store.findServer(ServerManager.runningId!!)
-            if (cur != null) addServerCard(cur, true)
+            if (cur != null) addServerCard(serverBody, cur, true)
         }
         val arr = Store.loadServers()
         var any = false
@@ -189,15 +230,15 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             val o = arr.getJSONObject(i)
             if (o.optString("id") == ServerManager.runningId) { any = true; continue }
             any = true
-            addServerCard(o, false)
+            addServerCard(serverBody, o, false)
         }
-        if (!any && ServerManager.runningId == null) addEmpty()
+        if (!any && ServerManager.runningId == null) addEmpty(serverBody)
         backfillBedrockVersion()
+        GlassEngine.bindPage(root)
     }
 
     private var backfilling = false
 
-    /** 老互通服没有记录基岩版版本：后台从已装的 Geyser 插件补一次，补到就刷新列表 */
     private fun backfillBedrockVersion() {
         if (backfilling) return
         val arr0 = Store.loadServers()
@@ -229,12 +270,10 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     }
 
     private fun autoExtractContainer() {
-        if (!Store.hasRootfs()) {
-            if (Ui.needStorageSilent(this)) {
-                Thread {
-                    try { Container.ensureRootfs(applicationContext) { _ -> } } catch (_: Exception) {}
-                }.start()
-            }
+        if (!Store.hasRootfs() && Ui.needStorageSilent(this)) {
+            Thread {
+                try { Container.ensureRootfs(applicationContext) { _ -> } } catch (_: Exception) {}
+            }.start()
         }
     }
 
@@ -255,19 +294,20 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     private fun addPermCard() {
         if (android.os.Build.VERSION.SDK_INT >= 30 && !android.os.Environment.isExternalStorageManager()) {
             val c = Ui.card(this)
-            c.setPadding(Ui.px(this, 18), Ui.px(this, 16), Ui.px(this, 18), Ui.px(this, 16))
+            c.setPadding(Ui.px(this@MainActivity, 18), Ui.px(this@MainActivity, 16), Ui.px(this@MainActivity, 18), Ui.px(this@MainActivity, 16))
             c.addView(Ui.text(this, "⚠ 需要文件访问权限", 16f, getColor(R.color.amber_text), true))
             val d = Ui.text(this,
-                "用于存放服务器文件（/sdcard/MCFuwuqi）。点下方去系统设置，打开「允许访问所有文件」。", 13f, getColor(R.color.text_sub))
-            d.setPadding(0, Ui.px(this, 6), 0, Ui.px(this, 12))
+                "用于存放服务器文件（/sdcard/MCFuwuqi）。点下方去系统设置，打开「允许访问所有文件」。",
+                13f, getColor(R.color.text_sub))
+            d.setPadding(0, Ui.px(this@MainActivity, 6), 0, Ui.px(this@MainActivity, 12))
             c.addView(d)
             val btn = Ui.text(this, "去授权", 15f, Color.WHITE, true)
             btn.gravity = Gravity.CENTER
             btn.setBackgroundResource(R.drawable.bg_btn_green)
-            btn.setPadding(Ui.px(this, 24), Ui.px(this, 10), Ui.px(this, 24), Ui.px(this, 10))
-            btn.setOnClickListener { Ui.needStorage(this); }
+            btn.setPadding(Ui.px(this@MainActivity, 24), Ui.px(this@MainActivity, 10), Ui.px(this@MainActivity, 24), Ui.px(this@MainActivity, 10))
+            btn.setOnClickListener { Ui.needStorage(this) }
             c.addView(btn, Ui.lp(-2, -2))
-            body.addView(c, Ui.lp(-1, -2).also { it.bottomMargin = Ui.px(this, 12) })
+            serverBody.addView(c, Ui.lp(-1, -2).also { it.bottomMargin = Ui.px(this@MainActivity, 12) })
         }
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -276,27 +316,27 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         }
     }
 
-    private fun addEmpty() {
+    private fun addEmpty(host: LinearLayout) {
         val box = Ui.linear(this, true)
         box.gravity = Gravity.CENTER
-        box.setPadding(0, Ui.px(this, 110), 0, Ui.px(this, 110))
+        box.setPadding(0, Ui.px(this@MainActivity, 70), 0, Ui.px(this@MainActivity, 70))
         box.addView(Ui.text(this, "还没有服务器", 20f, getColor(R.color.text), true))
         val s = Ui.text(this, "选一个版本，一分钟就能开服", 14f, getColor(R.color.text_sub))
-        s.setPadding(0, Ui.px(this, 8), 0, Ui.px(this, 28))
+        s.setPadding(0, Ui.px(this@MainActivity, 8), 0, Ui.px(this@MainActivity, 24))
         box.addView(s)
         val btn = Ui.text(this, "＋ 新建服务器", 17f, Color.WHITE, true)
         btn.gravity = Gravity.CENTER
         btn.setBackgroundResource(R.drawable.bg_btn_green)
-        btn.setPadding(Ui.px(this, 36), Ui.px(this, 13), Ui.px(this, 36), Ui.px(this, 13))
+        btn.setPadding(Ui.px(this@MainActivity, 36), Ui.px(this@MainActivity, 13), Ui.px(this@MainActivity, 36), Ui.px(this@MainActivity, 13))
         btn.setOnClickListener { startActivity(Intent(this, NewServerActivity::class.java)) }
         box.addView(btn, Ui.lp(-2, -2))
-        body.addView(box)
+        host.addView(box)
     }
 
-    private fun addServerCard(o: JSONObject, running: Boolean) {
+    private fun addServerCard(host: LinearLayout, o: JSONObject, running: Boolean) {
         val id = o.optString("id")
         val c = Ui.card(this)
-        c.setPadding(Ui.px(this, 18), Ui.px(this, 16), Ui.px(this, 18), Ui.px(this, 16))
+        c.setPadding(Ui.px(this@MainActivity, 18), Ui.px(this@MainActivity, 16), Ui.px(this@MainActivity, 18), Ui.px(this@MainActivity, 16))
         val row = Ui.linear(this, false)
         row.gravity = Gravity.CENTER_VERTICAL
         val nameCol = Ui.linear(this, true)
@@ -307,7 +347,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         val dot = if (running) "● 运行中 · :${o.optInt("port", 25565)}$crossTag"
             else "○ ${o.optString("core")} ${o.optString("mcVersion")} · :${o.optInt("port", 25565)}$crossTag"
         val st = Ui.text(this, dot, 13f, if (running) getColor(R.color.green) else getColor(R.color.text_sub))
-        st.setPadding(0, Ui.px(this, 4), 0, 0)
+        st.setPadding(0, Ui.px(this@MainActivity, 4), 0, 0)
         nameCol.addView(st)
         row.addView(nameCol, Ui.lp(0, -2, 1f))
         row.addView(Ui.text(this, if (running) "控制台 ›" else "启动 ›", 15f, getColor(R.color.green), true))
@@ -315,45 +355,14 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             startActivity(Intent(this, ConsoleActivity::class.java).putExtra("id", id))
         }
         c.addView(row)
-        body.addView(c, Ui.lp(-1, -2).also { it.topMargin = Ui.px(this, 12) })
+        host.addView(c, Ui.lp(-1, -2).also { it.topMargin = Ui.px(this@MainActivity, 12) })
     }
 
-    /** 底部两胶囊：服务端 / 设置；整条背景透明 100% */
-    private fun buildBottomBar(): View {
-        val bar = LinearLayout(this)
-        bar.orientation = LinearLayout.HORIZONTAL
-        bar.setBackgroundColor(Color.TRANSPARENT)
-        bar.setPadding(Ui.px(this, 8), Ui.px(this, 8), Ui.px(this, 8), Ui.px(this, 10))
-
-        fun tab(label: String, iconRes: Int): LinearLayout {
-            val t = LinearLayout(this)
-            t.orientation = LinearLayout.VERTICAL
-            t.gravity = Gravity.CENTER_HORIZONTAL
-            val pill = android.widget.FrameLayout(this)
-            val iv = ImageView(this)
-            iv.setImageResource(iconRes)
-            val ip = android.widget.FrameLayout.LayoutParams(Ui.px(this, 26), Ui.px(this, 26))
-            ip.gravity = Gravity.CENTER
-            pill.addView(iv, ip)
-            t.addView(pill, Ui.lp(-2, -2))
-            val tv = Ui.text(this, label, 13f, getColor(R.color.text_sub), true)
-            tv.gravity = Gravity.CENTER_HORIZONTAL
-            tv.setPadding(0, Ui.px(this, 5), 0, 0)
-            t.addView(tv, Ui.lp(-2, -2))
-            return t
-        }
-
-        tabServer = tab("服务端", R.drawable.ic_home)
-        tabSet = tab("设置", R.drawable.ic_gear)
-        fun add(t: LinearLayout) = bar.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
-        add(tabServer); add(tabSet)
-        tabServer.setOnClickListener { switchTab(TAB_SERVER) }
-        tabSet.setOnClickListener { switchTab(TAB_SETTINGS) }
-        return bar
-    }
+    /** 隐藏状态栏并全屏延伸，四边避让挖孔/刘海，手势导航只让出真正手势区 */
+    private fun applyEdgeToEdge() = Ui.immersive(this, compactBottom = true)
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) Ui.immersive(this)
+        if (hasFocus) applyEdgeToEdge()
     }
 }

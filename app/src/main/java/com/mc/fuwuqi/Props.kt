@@ -112,7 +112,7 @@ class PropsEditor(private val a: Activity, private val values: LinkedHashMap<Str
         card.setPadding(Ui.px(a, 18), Ui.px(a, 14), Ui.px(a, 18), Ui.px(a, 16))
         val head = Ui.linear(a, false)
         head.addView(Ui.text(a, f.t, 16f, a.getColor(R.color.text), true), Ui.lp(-2, -2))
-        head.addView(Ui.text(a, "  ${f.k}", 12f, Color.parseColor("#B9BDBB")))
+        head.addView(Ui.text(a, "  ${f.k}", 12f, a.getColor(R.color.text_sub)))
         card.addView(head)
         val desc = Ui.text(a, f.d, 13f, a.getColor(R.color.text_sub))
         desc.setPadding(0, Ui.px(a, 4), 0, 0)

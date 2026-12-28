@@ -1,0 +1,14 @@
+[versions]
+agp = "9.5.3"
+ndk = "28.2.13676358"
+coreKtx = "1.17.0"
+appcompat = "1.7.1"
+commonsCompress = "1.28.0"
+
+[libraries]
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
+commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commonsCompress" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }

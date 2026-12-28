@@ -32,7 +32,9 @@ object Dl {
             // 目标文件只有在"完整落地"后才会出现（分块合并写入 .merging，校验通过才 rename），
             // 因此存在即视为已下载完成，正常复用不产生额外网络探测。
             if (destFile.exists() && destFile.length() > 0) return true
-            val sources = listOf(urlStr, "https://gh-proxy.com/$urlStr", "https://ghproxy.net/$urlStr")
+            // GeyserMC 官方下载直连可用且支持 Range，GH 代理对它不是有效源，避免无效探测拖慢 54MB 下载
+            val sources = if (urlStr.contains("download.geysermc.org")) listOf(urlStr)
+                          else listOf(urlStr, "https://gh-proxy.com/$urlStr", "https://ghproxy.net/$urlStr")
             val total = probeTotal(sources)
             if (total > MIN_PARALLEL) return downloadParallel(sources, destFile, total, cb)
 

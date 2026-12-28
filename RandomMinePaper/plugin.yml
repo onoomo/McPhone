@@ -1,0 +1,14 @@
+name: RandomMinePaper
+version: 1.0.0
+main: me.limesugar.randommine.RandomMinePaper
+api-version: '26.4'
+description: 6 档尺寸随机矿场，支持随机分布 / 指定矿物 / 定时轮换，OP 手动与定时重置（Java + Geyser 互通服）
+commands:
+  rmine:
+    description: 随机矿场主命令
+    aliases: [mine, randommine, kuangchang]
+    usage: /rmine [menu|tp|info|reset|mode|ore|rotate|timer|region|admin|help]
+permissions:
+  randommine.admin:
+    description: 管理 6 档随机矿场
+    default: op

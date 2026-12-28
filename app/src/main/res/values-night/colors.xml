@@ -1,15 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="green">#4FC3F7</color>
-    <color name="green_dark">#146640</color>
-    <color name="green_pale">#0F2733</color>
-    <color name="bg">#000000</color>
-    <color name="card">#121212</color>
-    <color name="text">#EAEAEA</color>
-    <color name="text_sub">#8A8F8C</color>
-    <color name="line">#222426</color>
-    <color name="danger">#E74C3C</color>
-    <color name="amber_text">#D9A441</color>
-    <color name="amber_bg">#2A2210</color>
-    <color name="console_bg">#0E0E0E</color>
+    <color name="green">#6FC6F0</color>
+    <color name="green_dark">#4AAEE0</color>
+    <color name="green_pale">#1B3242</color>
+    <color name="bili_blue">#6FC6F0</color>
+
+    <color name="bg">#0E0F14</color>
+    <color name="bg_top">#142836</color>
+    <color name="bg_top2">#122734</color>
+    <color name="card">#1A1B22</color>
+    <color name="text">#F1F2F3</color>
+    <color name="text_sub">#B4BAC6</color>
+    <color name="line">#2A2C36</color>
+    <color name="danger">#F0616E</color>
+    <color name="amber_text">#C9A45E</color>
+    <color name="amber_bg">#29241A</color>
+    <color name="console_bg">#111218</color>
+    <color name="console_text">#E8ECF1</color>
+    <color name="console_muted">#9AA6B4</color>
+    <color name="console_warn">#C9A45E</color>
+    <color name="console_error">#F0616E</color>
+    <color name="console_accent">#6FC6F0</color>
+
+    <color name="glass_tint">#1B1D26</color>
+    <color name="glass_stroke">#414452</color>
+    <color name="glass_gloss">#18FFFFFF</color>
 </resources>

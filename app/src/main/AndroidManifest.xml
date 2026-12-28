@@ -16,6 +16,8 @@
         android:maxSdkVersion="29" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Android 17 (API 37)：局域网访问需运行时授权，用于 Geyser 信令与局域网发现 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application
         android:name=".App"
@@ -23,7 +25,8 @@
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme"
         android:allowBackup="false"
-        android:requestLegacyExternalStorage="true">
+        android:requestLegacyExternalStorage="true"
+        android:pageSizeCompat="disabled">
 
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
@@ -45,7 +48,6 @@
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".CmdActivity" android:exported="false" />
 
-        <activity android:name=".PluginActivity" android:exported="false" />
         <activity android:name=".PaperPluginsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <service android:name=".DownloadService" android:exported="false" android:foregroundServiceType="dataSync" />

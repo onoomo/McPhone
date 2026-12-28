@@ -64,7 +64,8 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         id = intent.getStringExtra("id") ?: ""
         val srv = Store.findServer(id) ?: JSONObject()
         val root = Ui.linear(this, true)
-        root.setBackgroundColor(getColor(R.color.bg))
+        root.setBackgroundResource(R.drawable.bg_window)
+        if (android.os.Build.VERSION.SDK_INT >= 29) root.setForceDarkAllowed(false)
 
         // 顶栏：返回 + 名称/状态 + 停止/启动
         val bar = Ui.linear(this, false)
@@ -109,7 +110,7 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
             }
             val del = pm.menu.add("删除服务器")
             del.title = android.text.SpannableString("删除服务器").apply {
-                setSpan(android.text.style.ForegroundColorSpan(0xFFC0392B.toInt()), 0, length, 0)
+                setSpan(android.text.style.ForegroundColorSpan(getColor(R.color.console_error)), 0, length, 0)
             }
             del.setOnMenuItemClickListener { deleteServer(); true }
             pm.show()
@@ -120,6 +121,7 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         // 联机地址卡（灰底）
         addrCard = Ui.linear(this, true)
         addrCard.setBackgroundResource(R.drawable.bg_console)
+        if (android.os.Build.VERSION.SDK_INT >= 29) addrCard.setForceDarkAllowed(false)
         addrCard.setPadding(Ui.px(this, 18), Ui.px(this, 12), Ui.px(this, 18), Ui.px(this, 12))
         val addrRow = Ui.linear(this, false)
         addrRow.gravity = Gravity.CENTER_VERTICAL
@@ -158,7 +160,7 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
             } else {
                 getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("bedrock", a))
-                Ui.toast(this, "已复制基岩地址：$a")
+                Ui.toast(this, "已复制基岩地址 $a（端口另填 19132）")
             }
         }
         root.addView(addrCard, Ui.lp(-1, -2).also { (it as LinearLayout.LayoutParams).setMargins(Ui.px(this, 20), 0, Ui.px(this, 20), 0) })
@@ -204,8 +206,9 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         // 日志
         logView = TextView(this)
         logView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13f)
-        logView.setTextColor(Color.parseColor("#3A3E3C"))
+        logView.setTextColor(getColor(R.color.console_text))
         logView.setTypeface(android.graphics.Typeface.MONOSPACE)
+        if (android.os.Build.VERSION.SDK_INT >= 29) logView.setForceDarkAllowed(false)
         logView.setPadding(Ui.px(this, 12), Ui.px(this, 12), Ui.px(this, 12), Ui.px(this, 12))
         logScroll = Ui.scroll(this)
         logScroll.addView(logView, ViewGroup.LayoutParams(-1, -2))
@@ -217,6 +220,7 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         val logWrap = LinearLayout(this)
         logWrap.orientation = LinearLayout.VERTICAL
         logWrap.setBackgroundResource(R.drawable.bg_console)
+        if (android.os.Build.VERSION.SDK_INT >= 29) logWrap.setForceDarkAllowed(false)
         logWrap.setPadding(Ui.px(this, 14), Ui.px(this, 14), Ui.px(this, 14), Ui.px(this, 14))
         logWrap.id = View.generateViewId()
         logWrap.addView(logScroll)
@@ -239,6 +243,7 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         input.hint = "输入命令，如 op Steve"
         input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15f)
         input.setBackgroundResource(R.drawable.bg_console)
+        if (android.os.Build.VERSION.SDK_INT >= 29) input.setForceDarkAllowed(false)
         input.setPadding(Ui.px(this, 16), Ui.px(this, 12), Ui.px(this, 16), Ui.px(this, 12))
         input.setOnEditorActionListener { _, _, _ -> sendCmd(); true }
         inRow.addView(input, Ui.lp(0, -2, 1f))
@@ -282,15 +287,37 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         nm.notify(name.hashCode(), b.build())
     }
 
+    /** proot + Java 25 下固定出现的无害警告，降为灰色，避免整屏黄字掩盖真正的问题 */
+    private val harmlessWarn = listOf(
+        "sun.misc.Unsafe", "joml", "MemUtilUnsafe", "/proc/version", "/proc/stat",
+        "will be removed in a future release", "consider reporting this",
+        "Failed to find a usable hardware address", "failed to map segment from shared object",
+        "Unable to inline the native library engine", "RUNNING THIS SERVER AS 'ROOT' USER",
+        "Failed to initialize Brigadier support",
+        // Android proot 环境没有 udev；ROOT 运行、离线模式、spark 异步分析器都是本机开服的固有提示
+        "Did not find udev library", "Cannot open library: libudev",
+        "RUNNING THIS SERVER AS AN ADMINISTRATIVE OR ROOT USER",
+        "YOU ARE OPENING YOURSELF UP TO POTENTIAL RISKS",
+        "FOR MORE INFORMATION, SEE",
+        "OFFLINE/INSECURE MODE", "no attempt to authenticate usernames",
+        "While this makes the game possible", "opens up the ability for hackers",
+        "set \"online-mode\" to \"true\"", "online-mode",
+        "Please see here for more information", "spark.lucko.me/docs/misc/Using-async-profiler",
+        "********************"
+    )
+
     private fun lineColor(line: String): Int = when {
-        line.contains("ERROR") || line.contains("Exception") || line.contains("FATAL") -> 0xFFC0392B.toInt()
-        line.contains("WARN") || line.contains("WARNING") -> 0xFFB07818.toInt()
-        line.startsWith("[MineHost]") || line.startsWith("[AnxServer]") -> 0xFF4FC3F7.toInt()
-        line.contains("joined the game") -> 0xFF4FC3F7.toInt()
-        line.contains("left the game") -> 0xFF9AA19D.toInt()
-        line.contains("Done (") -> 0xFF4FC3F7.toInt()
-        line.contains("Starting minecraft server") -> 0xFF2D6E9E.toInt()
-        else -> 0xFF3A3E3C.toInt()
+        line.contains("ERROR]:", true) || line.contains("[ERROR]", true) || line.contains("FATAL", true) ||
+            (line.contains("Exception", true) && !line.contains("WARN", true)) -> getColor(R.color.console_error)
+        line.contains("WARN") || line.contains("WARNING") ->
+            if (harmlessWarn.any { line.contains(it, true) }) getColor(R.color.console_muted)
+            else getColor(R.color.console_warn)
+        line.startsWith("[MineHost]") || line.startsWith("[AnxServer]") || line.startsWith("·") -> getColor(R.color.console_accent)
+        line.contains("joined the game") -> getColor(R.color.console_accent)
+        line.contains("left the game") -> getColor(R.color.console_muted)
+        line.contains("Done (") -> getColor(R.color.console_accent)
+        line.contains("Starting minecraft server") -> getColor(R.color.console_accent)
+        else -> getColor(R.color.console_text)
     }
 
     private fun appendColored(line: String, color: Int) {
@@ -302,14 +329,15 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
     private fun stopOrStart() {
         if (ServerManager.isRunning(id)) {
             ServerManager.stop()
-            Ui.toast(this, "正在停止 …")
+            ServerService.stop(this)
+            Ui.toast(this, "已停止")
         } else if (ServerManager.runningId == null) {
             readyNotified = false
             statusDot.text = "● 开服中 · 正在启动服务进程 …"
             statusDot.setTextColor(getColor(R.color.amber_text))
             logView.gravity = Gravity.LEFT
             logView.text = ""
-            appendColored("开服中，日志实时输出 …", 0xFFB07818.toInt())
+            appendColored("开服中，日志实时输出 …", getColor(R.color.console_accent))
             startServer()
         } else Ui.toast(this, "已有服务器在运行")
     }
@@ -388,10 +416,12 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         // 互通服：显示基岩版地址（版本区间等说明文字已按需求移除）
         val isCross = srv.optString("core") == Cores.CROSSPLAY
         if (isCross) {
-            val lan = if (running && ip.isNotEmpty()) "$ip:19132" else ""
+            val host = if (running && ip.isNotEmpty()) ip else ""
             bedrockText.visibility = View.VISIBLE
-            bedrockText.text = "基岩版连接地址：${lan.ifEmpty { "本机局域网IP:19132" }}"
-            bedrockText.tag = lan
+            bedrockText.text = if (host.isEmpty()) "基岩版：地址 本机局域网IP · 端口 19132"
+                               else "基岩版：地址 $host · 端口 19132（同机自连填 127.0.0.1）"
+            // 点击只复制地址栏该填的 IP，避免把 ":19132" 粘进地址栏又重复填端口
+            bedrockText.tag = host
         } else {
             bedrockText.visibility = View.GONE
             bedrockText.tag = ""
@@ -428,6 +458,8 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         for ((label, c) in cmds) {
             val chip = Ui.text(this, label, 13f, getColor(R.color.text), true)
             chip.setBackgroundResource(R.drawable.bg_card)
+            chip.setTextColor(getColor(R.color.text))
+            if (android.os.Build.VERSION.SDK_INT >= 29) chip.setForceDarkAllowed(false)
             chip.setPadding(Ui.px(this, 16), Ui.px(this, 9), Ui.px(this, 16), Ui.px(this, 9))
             chip.setOnClickListener {
                 if (c.endsWith(" ")) { input.setText(c); input.requestFocus() } else sendText(c)
@@ -471,7 +503,7 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextColor(getColor(R.color.danger))
         dlg.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextColor(getColor(R.color.text_sub))
         dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (ServerManager.isRunning(id)) ServerManager.stop()
+            if (ServerManager.isRunning(id)) ServerManager.stop(wait = true)
             Store.serverDir(id).deleteRecursively()
             val arr = Store.loadServers()
             val out = org.json.JSONArray()
@@ -504,12 +536,16 @@ class ConsoleActivity : androidx.appcompat.app.AppCompatActivity() {
         sb.append("Java 版（电脑）\n")
         sb.append("朋友在「多人游戏 → 直接连接」输入控制台显示的服务器地址（IP:端口）即可。\n\n")
         sb.append("基岩版（手机 / 平板）\n")
-        sb.append("「游戏 → 服务器 → 添加服务器」，端口填 19132；地址填控制台显示的「基岩版连接地址」（局域网 IP:19132）—— 同一台手机自连、同一 WiFi 其他设备，都填这个地址。\n")
-        sb.append("首次连接弹「是否信任此服务器」选信任；")
-        if (cross && bv.isNotEmpty()) sb.append("基岩版 1.26.40 ~ $bv 都可以进（太老或太新会一直卡在“正在连接”）。\n\n")
+        sb.append("在「游戏 → 服务器 → 添加服务器」里手动添加，不要从「好友」页加入：\n")
+        sb.append("· 服务器地址只填 IP，端口栏单独填 19132（不要把 IP:19132 整串填进地址栏，也不要再从好友页进）。\n")
+        sb.append("· 和开服机是同一台手机：地址填 127.0.0.1（或 localhost），端口 19132。\n")
+        sb.append("· 同一 WiFi 的另一台设备：地址填控制台显示的局域网 IP，端口 19132。\n")
+        sb.append("· 首次连接弹「是否信任此服务器 / Trust on First Use」要选信任，并登录微软账号（角色初始化失败说明账号服务未连通，会影响 NetherNet 握手）。\n")
+        sb.append("· 1.26.40 ~ 26.50 是 NetherNet 过渡版，若仍报「NetherNet」连接失败，先用 1.26.60 以上或 1.26.40 客户端验证，再换回原版本。\n")
+        if (cross && bv.isNotEmpty()) sb.append("本服 Geyser 支持的基岩版范围：1.26.40 ~ $bv。\n\n")
         else sb.append("基岩版 1.26.40 以上版本都可以进。\n\n")
         sb.append("账号绑定（Java / 基岩数据互通）\n")
-        sb.append("互通服已内置绑定数据库（SQLite）。绑定后，一个玩家在 Java 端和基岩端登录都会用同一份存档数据。绑定方法：① 先用 Java 端进一次服，在聊天栏输入 /linkaccount，会得到一个数字码；② 再用基岩端进服，输入 /linkaccount 数字码；③ 两端会被踢出并提示绑定成功。换号解绑用 /unlinkaccount。\n")
+        sb.append("在线模式互通服会自动获取 SQLite 绑定数据库（离线模式不需要）。绑定后，一个玩家在 Java 端和基岩端登录都会用同一份存档数据。绑定方法：① 先用 Java 端进一次服，在聊天栏输入 /linkaccount，会得到一个数字码；② 再用基岩端进服，输入 /linkaccount 数字码；③ 两端会被踢出并提示绑定成功。换号解绑用 /unlinkaccount。\n")
         sb.append("\n外网联机需在路由器放行 TCP+UDP ${port}（互通服还要放行 UDP 19133）。")
         val tv = TextView(this)
         tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13.5f)

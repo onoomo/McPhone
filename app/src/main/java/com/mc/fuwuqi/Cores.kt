@@ -7,17 +7,14 @@ import java.io.File
 /** 服务器核心下载：Paper / Purpur / Vanilla（多源兜底，国内可达优先） */
 object Cores {
 
-    const val PAPER = "Paper"; const val PURPUR = "Purpur"; const val VANILLA = "Vanilla"; const val CROSSPLAY = "互通服"
+    const val PAPER = "Paper"; const val PURPUR = "Purpur"; const val VANILLA = "Vanilla"
+    const val CROSSPLAY = "互通服"
 
     const val MANIFEST_V2 = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"
     const val MANIFEST_BMCL = "https://bmclapi2.bangbang93.com/version_manifest_v2.json"
 
-    /** 互通服用：Geyser 要求的 Java 协议比核心新，靠 ViaVersion 桥接 */
-    const val VIA_VER = "5.12.1"
-
-    /** Floodgate 本地绑定数据库（SQLite 扩展）：官方下载站 floodgatedb 项目 */
-    private const val FLOODGATE_DB_URL =
-        "https://download.geysermc.org/v2/projects/floodgatedb/versions/latest/builds/latest/downloads/sqlite"
+    /** APK 出厂兜底版 ViaVersion：运行时会联网自动跟进新版并固化进内置缓存，此值仅用于离线首次启动 */
+    const val VIA_VER = "5.13.2"
 
     private fun arr2list(a: JSONArray): List<String> =
         (0 until a.length()).map { a.getString(it) }
@@ -250,43 +247,11 @@ object Cores {
 
     /**
      * 基岩 26.60（2026-10-29 官方网络迁移）起客户端从 RakNet 改走 NetherNet，
-     * 只认支持 nethernet 的 Geyser。老互通服创建时下的是旧版 Geyser（只有 RakNet），
-     * 即使配置里写了 transport: nethernet 也不认，客户端直接报 Terracotta / InitialConnection-149
-     * （官方称 Unsupported Transport）。这里在启动前探能力，不支持就换最新版；新服不受影响。
+     * 只认支持 nethernet 的 Geyser。启动前自动补齐 Geyser / Floodgate 插件，
+     * 已装合格版本保留，缺 aarch64 WebRTC 库时才替换。
      */
     fun ensureModernGeyser(dir: File, cb: (String) -> Unit) {
-        val plugins = File(dir, "plugins").apply { mkdirs() }
-        val gjar = File(plugins, "Geyser-Spigot.jar")
-        if (supportsNetherNet(gjar)) return
-        val old = if (gjar.isFile) geyserVersion(gjar) ?: "未知版本" else "未安装"
-        cb("Geyser $old 缺少手机版 NetherNet 组件（aarch64 WebRTC 库），正在更新（约 50MB，请稍候）…")
-        val tmp = File(plugins, "Geyser-Spigot.new.jar")
-        tmp.delete()
-        val ok = try {
-            Dl.download(
-                "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot",
-                tmp) { _, _ -> }
-        } catch (e: Exception) {
-            cb("Geyser 更新失败：${e.message}")
-            false
-        }
-        if (!ok || !supportsNetherNet(tmp)) {
-            tmp.delete()
-            cb("Geyser 仍是旧版：基岩 26.60+ 会报 Terracotta / 149，请联网后重启服务器再试")
-            return
-        }
-        // 先备份再替换，替换失败可回滚
-        val bak = File(plugins, "Geyser-Spigot.old.jar")
-        bak.delete()
-        gjar.renameTo(bak)
-        if (!tmp.renameTo(gjar)) {
-            bak.renameTo(gjar)
-            tmp.delete()
-            cb("Geyser 替换失败：基岩 26.60+ 会报 149")
-            return
-        }
-        bak.delete()
-        cb("Geyser 已更新到 ${geyserVersion(gjar) ?: "最新版"}（支持基岩 26.60 NetherNet）")
+        AutoUpdate.ensureLatestGeyser(dir, cb)
     }
 
     /** 版本号按数值逐段比较（1.26.60 > 1.9.0） */
@@ -312,18 +277,15 @@ object Cores {
         return null
     }
 
-    /** 互通服：下载 Geyser + Floodgate 插件并写配置（onlineMode=true 走 Xbox 验证可公开） */
+    /** 互通服：自动获取 ViaVersion / Geyser / Floodgate，并写入 Geyser 与 Floodgate 配置 */
     fun installCrossplayPlugins(dir: File, onlineMode: Boolean, javaPort: Int, cb: (String) -> Unit): Crossplay {
         val plugins = File(dir, "plugins").apply { mkdirs() }
         File(plugins, "Geyser-Spigot").mkdirs()
-        cb("下载 Geyser 互通插件 …")
         val gjar = File(plugins, "Geyser-Spigot.jar")
-        Dl.download("https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot", gjar) { _, _ -> }
-        cb("下载 Floodgate 插件 …")
-        Dl.download("https://download.geysermc.org/v2/projects/floodgate/versions/latest/builds/latest/downloads/spigot", File(plugins, "Floodgate-Spigot.jar")) { _, _ -> }
         ensureViaVersion(dir, cb)
-        // 账号绑定：Floodgate 本地 SQLite 数据库（/linkaccount 共享 Java/基岩数据）
-        ensureFloodgateLinking(dir, cb)
+        AutoUpdate.ensureLatestGeyser(dir, cb)
+        // 账号绑定：仅在线模式获取官方 SQLite 扩展并开启 /linkaccount；离线模式不需要
+        ensureFloodgateLinking(dir, onlineMode, cb)
         // server.properties 由创建流程按用户配置写入（含 online-mode），这里只写 Geyser 的 config.yml
         // 信令地址必须显式给本机局域网 IP：留空时 Geyser 会通告 STUN 探到的公网地址，
         // 手机在 Wi-Fi NAT 后面没有端口转发，基岩客户端连过去就是 Terracotta / InitialConnection-149
@@ -332,89 +294,37 @@ object Cores {
         val gv = geyserVersion(gjar)
         val verLine = if (bv != null) "，对应基岩版 $bv" else ""
         cb(if (onlineMode)
-            "互通插件安装完成$verLine：基岩玩家需 Xbox 验证（名字带 . 前缀），可公开 IP"
+            "互通配置已写入$verLine：基岩玩家需 Xbox 验证（名字带 . 前缀），可公开 IP"
         else
-            "互通插件安装完成$verLine：离线模式，任何人可直接进，严禁公开 IP")
+            "互通配置已写入$verLine：离线模式，任何人可直接进，严禁公开 IP")
         return Crossplay(bv, gv)
     }
 
     /**
-     * ViaVersion 版本桥接（按需下载，不随 APK 内置）。
-     *
-     * Geyser 2.12 是以 Java 26.3 的身份连后端服务器的，而 App 提供的核心基本是 1.21.x。
-     * 不装这个，Geyser 启动时只会打一行 WARN，等基岩玩家真的连进来才因为版本不符被踢，
-     * 表现就是"能连上服务器、进世界时失败"。所以互通服必须带上它。
-     *
-     * 精简构建不再把约 6.5MB 的 jar 打进 APK，改为首次创建互通服时从本仓库
-     * onoomo/McPhone 的 bridge-assets 目录下载（直连优先、gh-proxy 代理兜底），下载一次后落盘复用。
+     * ViaVersion 版本桥接：自动获取官方最新版（带内置副本替换与离线兜底），
+     * 保证 plugins/ 下只保留一份可用 jar。
      */
-    fun ensureViaVersion(dir: File, cb: (String) -> Unit): Boolean {
-        val plugins = File(dir, "plugins").apply { mkdirs() }
-        val exists = plugins.listFiles()?.any {
-            it.isFile && it.name.startsWith("ViaVersion") && it.name.endsWith(".jar") && it.length() > 1_000_000
-        } == true
-        if (exists) return true
-        val dest = File(plugins, "ViaVersion-$VIA_VER.jar")
-        // 从本仓库 bridge-assets 目录下载；Dl.download 自带多源兜底（直连 + gh-proxy + ghproxy.net）
-        val direct = "https://raw.githubusercontent.com/onoomo/McPhone/main/bridge-assets/ViaVersion-$VIA_VER.jar"
-        cb("下载版本桥接插件 ViaVersion $VIA_VER …")
-        return try {
-            val ok = Dl.download(direct, dest) { _, _ -> }
-            if (ok) cb("ViaVersion $VIA_VER 下载完成")
-            else cb("ViaVersion 下载失败：基岩版可能进不去")
-            ok
-        } catch (e: Exception) {
-            cb("ViaVersion 下载失败：${e.message}（基岩版可能进不去）")
-            false
-        }
-    }
+    fun ensureViaVersion(dir: File, cb: (String) -> Unit): Boolean =
+        AutoUpdate.ensureLatestViaVersion(dir, cb)
 
     /**
      * 教程同款：Floodgate 本地 SQLite 数据库，Java/基岩账号绑定（数据互通）。
-     *
-     * 玩家用 Java 端和基岩端各登录一次、分别输入 /linkaccount 完成绑定后，
-     * 两个账号共享同一份玩家数据（背包/坐标/成就走 Java 账号那份）。
-     * 实现（GeyserMC 官方 Local Linking）：
-     * 1. floodgate-sqlite-database.jar 放进 plugins/floodgate/（约 9.7MB，
-     *    首次联网下载后缓存在 runDir，多个服共用；不打包进 APK 以控制体积）
-     * 2. Floodgate config.yml 的 player-link 段：enable-own-linking: true + type: sqlite
-     *    （require-link 保持 false —— 不强制绑定，未绑定的基岩玩家照常进服）
-     * 3. enable-global-linking 同步保持 true：本地库优先，本地没有再查官方全局库
-     *
-     * Floodgate 用 configutils 加载配置，预写入的残缺 config.yml 会在首次启动时
-     * 按官方模板自动补全其余段落，所以这里只 patch player-link 段是安全的。
-     * 注意：enable-own-linking 置 true 前必须确认数据库扩展 jar 已就位，否则 Floodgate 启动报错，
-     * 所以下载失败时直接返回、不动配置。
+     * 仅在线模式（正版验证）需要从 GeyserMC 官方 floodgatedb 自动获取 SQLite 扩展；
+     * 离线模式不需要 /linkaccount 绑定，不下载扩展且关闭 enable-own-linking。
      */
-    fun ensureFloodgateLinking(dir: File, cb: (String) -> Unit) {
-        val fgDir = File(dir, "plugins/floodgate")
-        val dbJar = File(fgDir, "floodgate-sqlite-database.jar")
-        val ready = dbJar.isFile && dbJar.length() > 1_000_000
-        if (!ready) {
-            val cache = File(Store.runDir, "floodgate-sqlite-database.jar")
-            try {
-                if (!cache.isFile || cache.length() < 1_000_000) {
-                    cb("下载账号绑定数据库（SQLite，约 9.7MB，仅首次）…")
-                    Dl.download(FLOODGATE_DB_URL, cache) { _, _ -> }
-                }
-                fgDir.mkdirs()
-                cache.copyTo(dbJar, overwrite = true)
-                cb("账号绑定数据库已就位")
-            } catch (e: Exception) {
-                cb("绑定数据库下载失败：${e.message}（不影响进服，仅 /linkaccount 绑定不可用）")
-                return
-            }
-        }
+    fun ensureFloodgateLinking(dir: File, onlineMode: Boolean, cb: (String) -> Unit) {
+        val fgDir = File(dir, "plugins/floodgate").apply { mkdirs() }
+        val ready = if (onlineMode) AutoUpdate.ensureFloodgateSqlite(dir, cb) else false
         val f = File(fgDir, "config.yml")
         var t = if (f.isFile && f.length() > 0L) f.readText() else "player-link:\n"
         t = patchSection(t, "player-link", "enabled", "true")
         t = patchSection(t, "player-link", "require-link", "false")
         t = patchSection(t, "player-link", "allowed", "true")
-        t = patchSection(t, "player-link", "enable-own-linking", "true")
+        t = patchSection(t, "player-link", "enable-own-linking", if (ready) "true" else "false")
         t = patchSection(t, "player-link", "type", "sqlite")
         t = patchSection(t, "player-link", "enable-global-linking", "true")
         f.writeText(t)
-        cb("账号绑定已开启：游戏内 /linkaccount 可绑定 Java 与基岩账号共享数据")
+        if (ready) cb("账号绑定已开启：游戏内 /linkaccount 可绑定 Java 与基岩账号共享数据")
     }
 
     /**

@@ -181,7 +181,7 @@ class ConfigActivity : androidx.appcompat.app.AppCompatActivity() {
         card.setPadding(Ui.px(this, 18), Ui.px(this, 14), Ui.px(this, 18), Ui.px(this, 16))
         val head = Ui.linear(this, false)
         head.addView(Ui.text(this, f.t, 16f, getColor(R.color.text), true), Ui.lp(-2, -2))
-        val key = Ui.text(this, "  ${f.k}", 12f, Color.parseColor("#B9BDBB"))
+        val key = Ui.text(this, "  ${f.k}", 12f, getColor(R.color.text_sub))
         key.paint.isFakeBoldText = false
         (head as LinearLayout).addView(key)
         card.addView(head)

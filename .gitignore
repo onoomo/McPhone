@@ -1,10 +1,26 @@
-# Gradle / 构建产物
+# 项目数据目录
+.codebuddy/
+
+# Gradle / 构建缓存
 .gradle/
 .kotlin/
-build/
 **/build/
 local.properties
 *.iml
 .idea/
-# APK 产物
+
+# 大型归档与安装包（源码与自研成品 jar 均纳入版本管理）
 *.apk
+*.zip
+*.deb
+*.bin
+*.tar.xz
+
+# 运行时下载的第三方 JRE 与第三方插件包（体积大，可按需重新下载）
+McPhone-BiliUI/javalts/
+McPhone-BiliUI/plugins/
+
+# 签名密钥（App 构建脚本需要，沿用远程仓库已有文件）
+*.keystore
+*.jks
+!app/lime.keystore

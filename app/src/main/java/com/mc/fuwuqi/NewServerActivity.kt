@@ -27,10 +27,14 @@ class NewServerActivity : androidx.appcompat.app.AppCompatActivity() {
     private lateinit var search: EditText
     private lateinit var listWrap: LinearLayout
     private lateinit var nextBtn: TextView
-    private lateinit var crossTip: TextView
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        // 从「选择服务器类型」进入时带上 core，这里严格按它加载对应核心的版本，不再让用户重选
+        val pinned = intent.getStringExtra("core")?.takeIf {
+            it == Cores.PAPER || it == Cores.PURPUR || it == Cores.VANILLA || it == Cores.CROSSPLAY
+        }
+        if (pinned != null) core = pinned
         val root = Ui.linear(this, true)
         root.setBackgroundColor(getColor(R.color.bg))
         root.addView(Ui.topBar(this, "选择版本", "第 1 步 / 共 3 步"))
@@ -39,16 +43,20 @@ class NewServerActivity : androidx.appcompat.app.AppCompatActivity() {
         val content = Ui.linear(this, true)
         content.setPadding(Ui.px(this, 20), Ui.px(this, 4), Ui.px(this, 20), Ui.px(this, 16))
 
-        chips = Ui.linear(this, false)
-        chips.setPadding(0, Ui.px(this, 6), 0, 0)
-        buildChips()
-        content.addView(chips)
-
-        // 选了互通服就在版本列表上方显示"对应基岩版版本"，避免手机端版本不匹配一直连不上
-        crossTip = Ui.text(this, "", 12.5f, getColor(R.color.green))
-        crossTip.setPadding(Ui.px(this, 4), Ui.px(this, 10), Ui.px(this, 4), 0)
-        content.addView(crossTip)
-        refreshCrossTip()
+        // 类型已确定：去掉顶部可横向切换的核心卡片，只显示当前核心一行标签；
+        // 无 core 参数（兜底入口）才显示完整核心切换栏
+        val header: View = if (pinned == null) {
+            chips = Ui.linear(this, false)
+            chips.setPadding(0, Ui.px(this, 6), 0, 0)
+            buildChips()
+            android.widget.HorizontalScrollView(this).apply { addView(chips) }
+        } else {
+            Ui.text(this, "当前核心：${coreLabel(core)}", 14f, getColor(R.color.green), true).apply {
+                setPadding(Ui.px(this@NewServerActivity, 4), Ui.px(this@NewServerActivity, 10),
+                    Ui.px(this@NewServerActivity, 4), 0)
+            }
+        }
+        content.addView(header)
 
         search = EditText(this)
         search.hint = "搜索版本，例如 1.21 或 1.20.4"
@@ -66,7 +74,7 @@ class NewServerActivity : androidx.appcompat.app.AppCompatActivity() {
         listWrap = Ui.linear(this, true)
         content.addView(listWrap)
 
-        nextBtn = Ui.text(this, "先选一个版本", 16f, Color.WHITE, true)
+        nextBtn = Ui.text(this, "先选一个版本", 16f, getColor(R.color.text_sub), true)
         nextBtn.gravity = Gravity.CENTER
         nextBtn.setBackgroundResource(R.drawable.bg_console)
         nextBtn.setPadding(0, Ui.px(this, 14), 0, Ui.px(this, 14))
@@ -87,9 +95,18 @@ class NewServerActivity : androidx.appcompat.app.AppCompatActivity() {
         load()
     }
 
+    private fun coreLabel(c: String): String = when (c) {
+        Cores.PAPER -> "插件服 Paper"
+        Cores.PURPUR -> "插件服 Purpur"
+        Cores.CROSSPLAY -> "互通服 Geyser"
+        else -> "纯净服 Vanilla"
+    }
+
     private fun buildChips() {
         chips.removeAllViews()
-        for (name in listOf(Cores.PAPER to "插件服", Cores.PURPUR to "插件服", Cores.VANILLA to "纯净服", Cores.CROSSPLAY to "手机互通 📱")) {
+        for (name in listOf(
+            Cores.PAPER to "插件服", Cores.PURPUR to "插件服", Cores.VANILLA to "纯净服",
+            Cores.CROSSPLAY to "手机互通 📱")) {
             val sel = name.first == core
             val c = Ui.linear(this, true)
             c.gravity = Gravity.CENTER_HORIZONTAL
@@ -103,30 +120,10 @@ class NewServerActivity : androidx.appcompat.app.AppCompatActivity() {
             sub.setPadding(0, Ui.px(this, 3), 0, 0)
             c.addView(sub)
             val lp = Ui.lp(0, -2, 1f)
-            c.setOnClickListener { if (!loading && core != name.first) { core = name.first; chosen = null; buildChips(); refreshCrossTip(); load() } }
+            c.setOnClickListener { if (!loading && core != name.first) { core = name.first; chosen = null; buildChips(); load() } }
             val p = lp; p.width = Ui.px(this, 96); p.rightMargin = Ui.px(this, 8)
             chips.addView(c, p)
         }
-    }
-
-    /** 互通服：显示 Geyser 对应的基岩版版本（本机装过互通服就能立刻读到，否则创建时下载后确定） */
-    private fun refreshCrossTip() {
-        if (core != Cores.CROSSPLAY) { crossTip.visibility = View.GONE; return }
-        crossTip.visibility = View.VISIBLE
-        crossTip.text = "📱 基岩版对应版本：检测中 …"
-        Thread {
-            val jar = Cores.installedGeyserJar()
-            val bv = jar?.let { Cores.bedrockVersion(it) }
-            val gv = jar?.let { Cores.geyserVersion(it) }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (core != Cores.CROSSPLAY) return@runOnUiThread
-                crossTip.text = if (bv != null)
-                    "📱 基岩版可连版本：1.26.40 ~ $bv" + (if (gv != null) "（Geyser $gv）" else "") + " —— 该区间内的基岩客户端都能进服"
-                else
-                    "📱 基岩版可连版本：创建时自动检测。1.26.40 以上的基岩客户端都可进服，版本太老或太新会一直卡在“正在连接”"
-            }
-        }.start()
     }
 
     private fun load() {
@@ -184,7 +181,7 @@ class NewServerActivity : androidx.appcompat.app.AppCompatActivity() {
                     Ui.toast(this, "互通服需要 Paper 内核，Paper 尚未发布 $v 的构建。请选绿灯版本（如 1.21.x）")
                     return@setOnClickListener
                 }
-                chosen = v; nextBtn.text = "下一步：命名并创建"; nextBtn.setBackgroundResource(R.drawable.bg_btn_green); renderList() }
+                chosen = v; nextBtn.text = "下一步：命名并创建"; nextBtn.setTextColor(Color.WHITE); nextBtn.setBackgroundResource(R.drawable.bg_btn_green); renderList() }
             val p = Ui.lp(-1, -2); p.topMargin = Ui.px(this, 10)
             listWrap.addView(row, p)
         }

@@ -46,7 +46,7 @@ class NewServerActivity3 : androidx.appcompat.app.AppCompatActivity() {
         values["enforce-secure-profile"] = "false"
         values["view-distance"] = "4"
         if (core == Cores.CROSSPLAY) {
-            // 显式模式选择按钮（正主/离线），写 values["online-mode"]
+            // 显式模式选择按钮（正版/离线），写 values["online-mode"]
             val modeRow = android.widget.LinearLayout(this)
             modeRow.orientation = android.widget.LinearLayout.HORIZONTAL
             modeRow.gravity = Gravity.CENTER
@@ -70,12 +70,13 @@ class NewServerActivity3 : androidx.appcompat.app.AppCompatActivity() {
             root.addView(modeRow, modeParams)
             refreshMode()
             root.addView(Ui.text(this,
-                "📱 互通服提示：基岩版（手机）玩家填「服务器 IP + 端口 19132」即可，局域网里也能直接搜到。\n" +
+                "📱 互通服提示：基岩版在「添加服务器」里地址栏只填 IP、端口栏单独填 19132；同机自连填 127.0.0.1，不要从好友页进。\n" +
                 "· 正版模式：基岩玩家需 Xbox 账号验证，进服名字会带 \".\" 前缀，可公开 IP\n" +
                 "· 离线模式：任何人可直接进，仅限熟人使用，严禁公开 IP\n" +
-                "· 外网联机：路由器要放行 TCP+UDP 19132 和 UDP 19133（NetherNet WebRTC 通道）；用 IP 直连时首次会弹「是否信任此服务器」，选信任", 12.5f, getColor(R.color.text_sub)))
+                "· 外网联机：路由器要放行 TCP+UDP 19132 和 UDP 19133（NetherNet WebRTC 通道）；用 IP 直连时首次会弹「是否信任此服务器」，选信任",
+                12.5f, getColor(R.color.text_sub)))
             (root.getChildAt(root.childCount - 1) as TextView).setPadding(Ui.px(this, 20), Ui.px(this, 10), Ui.px(this, 20), Ui.px(this, 4))
-            // 基岩版版本：手机端版本必须与 Geyser 支持的版本一致，否则一直卡在“正在连接”
+            // 基岩版版本区间：Geyser 双通道（RakNet + NetherNet），1.26.40 ~ 上限均可连接
             val bvText = Ui.text(this, "· 基岩版版本：检测中 …", 12.5f, getColor(R.color.green), true)
             bvText.setPadding(Ui.px(this, 20), 0, Ui.px(this, 20), Ui.px(this, 4))
             root.addView(bvText)
@@ -86,9 +87,9 @@ class NewServerActivity3 : androidx.appcompat.app.AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     bvText.text = when {
-                        bv != null -> "· 基岩版版本：$bv" +
-                            (if (gv != null) "（Geyser $gv）" else "") + " —— 手机端必须是这个版本才能进服"
-                        else -> "· 基岩版版本：创建完成后自动显示（手机端需与 Geyser 支持的版本一致）"
+                        bv != null -> "· 基岩版可连版本：1.26.40 ~ $bv" +
+                            (if (gv != null) "（Geyser $gv）" else "") + " —— 该区间内均可进服"
+                        else -> "· 基岩版可连版本：创建完成后自动显示（1.26.40 起）"
                     }
                 }
             }.start()
@@ -165,7 +166,7 @@ class NewServerActivity3 : androidx.appcompat.app.AppCompatActivity() {
                     var cross: Cores.Crossplay? = null
                     if (core == Cores.CROSSPLAY) {
                         cross = Cores.installCrossplayPlugins(dir, o.optBoolean("onlineMode", false), o.optInt("port", 25565)) { s -> runOnUiThread { if (!isFinishing && !isDestroyed) go.text = s } }
-                        // 记下这版 Geyser 支持的基岩版版本：首页卡片、控制台页都靠它显示
+                        // 记下这版 Geyser 支持的基岩版版本：服务端列表与控制台页都靠它显示
                         cross?.bedrockVersion?.let { bv ->
                             o.put("bedrockVersion", bv)
                             Store.updateServer(o.optString("id"),
@@ -196,6 +197,13 @@ class NewServerActivity3 : androidx.appcompat.app.AppCompatActivity() {
                         finish()
                     }
                 } catch (e: Exception) {
+                    // 创建失败时撤掉已写入列表的半成品记录，避免列表里出现空服务器
+                    try {
+                        val arr = Store.loadServers(); val sid = o.optString("id")
+                        for (i in arr.length() - 1 downTo 0)
+                            if (arr.optJSONObject(i)?.optString("id") == sid) arr.remove(i)
+                        Store.saveServers(arr)
+                    } catch (_: Exception) {}
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         go.isEnabled = true; go.text = "创 建"

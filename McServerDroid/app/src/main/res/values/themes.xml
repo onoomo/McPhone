@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.McServerDroid" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">#3D7EA6</item>
+        <item name="colorPrimaryDark">#2B5B79</item>
+        <item name="colorAccent">#E08A3C</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

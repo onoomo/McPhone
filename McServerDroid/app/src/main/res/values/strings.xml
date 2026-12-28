@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">McServerDroid</string>
+    <string name="p0_title">P0 基座自检</string>
+    <string name="p0_request_permissions">申请必要权限</string>
+</resources>
