@@ -24,3 +24,5 @@ McPhone-BiliUI/plugins/
 *.keystore
 *.jks
 !app/lime.keystore
+
+!McPhone-BiliUI-debug.apk
