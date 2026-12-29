@@ -10,8 +10,8 @@ android {
         applicationId = "com.mc.fuwuqi"
         minSdk = 24      // Android 7.0
         targetSdk = 37   // Android 17（API 37）
-        versionCode = 40
-        versionName = "1.2.25-no-watchdog-spark"
+        versionCode = 42
+        versionName = "1.2.27-add-plugin-import"
     }
 
     signingConfigs {

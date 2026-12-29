@@ -245,6 +245,8 @@ object ServerManager {
                         Cores.ensureViaVersion(dir) { emit("· $it") }
                         // 账号绑定：仅在线模式获取官方 SQLite 扩展并开启 /linkaccount；离线模式不需要
                         Cores.ensureFloodgateLinking(dir, srv.optBoolean("onlineMode", false)) { emit("· $it") }
+                        // Mojang 登录校验接口不通时 Geyser 会 disable 自己，基岩版连不上；自动降级放行
+                        ensureGeyserMojangAuth(dir, srv.optString("id")) { emit("· $it") }
                         val lanIp = lanIps.firstOrNull() ?: ""
                         val addrHint = if (lanIp.isNotEmpty()) lanIp else "本机局域网IP"
                         emit("· 互通配置已校正：基岩双通道（RakNet UDP 19132 + NetherNet）。" +
@@ -281,7 +283,10 @@ object ServerManager {
                     "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
                     "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
                     "-Dlog4j.skipJansi=true", "-Djansi.stripeansi=true",
-                    "-Dlog4j2.formatMsgNoLookups=true"
+                    "-Dlog4j2.formatMsgNoLookups=true",
+                    // 手机上 IPv6 出口常不通但 Java 默认优先 IPv6，会导致 Geyser 连 Mojang
+                    // 登录校验接口 5 秒超时后自动禁用插件、基岩版 19132 根本没监听
+                    "-Djava.net.preferIPv4Stack=true"
                 ) + flags.split(Regex("\\s+")).filter { it.isNotBlank() } +
                     listOf("-jar", "server.jar", "nogui")
 
@@ -394,6 +399,40 @@ object ServerManager {
     }
 
     /**
+     * Geyser 启动时会请求 Mojang discovery 接口校验 Bedrock 登录（5 秒超时），
+     * 手机网络连不上该接口就抛 AssertionError 并自动 disable 插件，表现是 Java 版能进、
+     * 基岩版 19132 完全连不上。启动前探测一次，连不上就自动关掉 Xbox 登录校验放行；
+     * 网络恢复后下次启动自动恢复认证。
+     */
+    private fun ensureGeyserMojangAuth(dir: File, srvId: String, emit: (String) -> Unit) {
+        val f = File(dir, "plugins/Geyser-Spigot/config.yml")
+        if (!f.isFile) return
+        val ctx = lastCtx ?: return
+        val prefs = ctx.getSharedPreferences("app", 0)
+        val mark = "geyser_auth_auto_off:$srvId"
+        val reachable = Cores.mojangDiscoveryReachable()
+        try {
+            val txt = f.readText()
+            if (reachable) {
+                if (prefs.getBoolean(mark, false)) {
+                    f.writeText(Cores.setAdvancedBedrockFlag(txt, "validate-bedrock-login", "true"))
+                    prefs.edit().remove(mark).apply()
+                    emit("Mojang 登录接口已恢复，Geyser Xbox 认证已重新开启")
+                }
+            } else {
+                if (Cores.advancedBedrockFlag(txt, "validate-bedrock-login") != "false") {
+                    f.writeText(Cores.setAdvancedBedrockFlag(txt, "validate-bedrock-login", "false"))
+                    emit("手机连不上 Mojang 登录校验接口，Geyser 会因此启动失败并禁用基岩端口")
+                    emit("已自动关闭 Geyser Xbox 登录校验以放行基岩版；网络恢复后下次启动会自动恢复认证")
+                }
+                prefs.edit().putBoolean(mark, true).apply()
+            }
+        } catch (e: Exception) {
+            emit("Geyser 登录校验预检失败：${e.message}")
+        }
+    }
+
+    /**
      * 基岩启动自检：等到服务端 `Done (` 之后再看 Geyser 的 RakNet / NetherNet 启动结果。
      * 旧版固定 25 秒就扫，Paper 26.2 实际要 60 秒以上才加载完 Geyser，必然误报
      * 「信令未启动」；且旧版把别的插件 jar 报错也算进 Geyser 头上。这里改成：
@@ -444,7 +483,11 @@ object ServerManager {
                     it.contains("NetherNet on UDP port 19133", true) ||
                     it.contains("Run /geyser help", true)
             }
+            val hasDiscoveryErr = txt.contains("Unable to set up encryption", true) ||
+                txt.contains("client.discovery.minecraft-services.net", true) ||
+                txt.contains("Unable to fetch discovery data", true)
             when {
+                hasDiscoveryErr -> emit("· [基岩诊断] Geyser 因连不上 Mojang 登录校验接口自动禁用自己 → 基岩端口未监听；App 已自动关闭 Xbox 登录校验，重启服务器即可进基岩版（网络恢复后再重启会自动恢复认证）")
                 hasBind -> emit("· [基岩诊断] 端口绑定失败 —— 19132/19133 已被占用，需换端口或关掉占用者")
                 hasSignal && hasErr -> emit("· [基岩诊断] Geyser 已启动但有报错；基岩仍连不上时把上面 ERROR 发给开发者")
                 hasSignal -> emit("· [基岩诊断] Geyser 启动正常（RakNet UDP 19132 + NetherNet）；连不上请核对：地址栏只填 IP、端口栏填 19132；同机填 127.0.0.1；不从好友页进并点「信任此服务器」")

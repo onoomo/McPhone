@@ -16,6 +16,9 @@ object Cores {
     /** APK 出厂兜底版 ViaVersion：运行时会联网自动跟进新版并固化进内置缓存，此值仅用于离线首次启动 */
     const val VIA_VER = "5.13.2"
 
+    /** Geyser 初始化 EncryptionUtils 时必连的 Mojang 登录校验接口（5 秒超时，失败即 disable 插件） */
+    const val MOJANG_DISCOVERY = "https://client.discovery.minecraft-services.net/api/v1.0/discovery/MinecraftPE/builds/1.0.0.0"
+
     private fun arr2list(a: JSONArray): List<String> =
         (0 until a.length()).map { a.getString(it) }
 
@@ -501,4 +504,70 @@ object Cores {
         return lines.joinToString("\n")
     }
 
+
+
+    /** 启动前探测 Geyser 依赖的 Mojang 登录校验接口是否可达（App 侧网络栈，3 秒超时） */
+    fun mojangDiscoveryReachable(): Boolean = try {
+        val c = java.net.URL(MOJANG_DISCOVERY).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 3000
+        c.readTimeout = 3000
+        c.requestMethod = "GET"
+        c.setRequestProperty("Accept", "application/json")
+        c.inputStream.use { it.readBytes().isNotEmpty() }
+    } catch (_: Exception) {
+        false
+    }
+
+    /** YAML 里 advanced -> bedrock -> key 的当前值（不存在返回 null） */
+    internal fun advancedBedrockFlag(text: String, key: String): String? {
+        val lines = text.lines()
+        val adv = lines.indexOfFirst { it.trimEnd() == "advanced:" }
+        if (adv < 0) return null
+        var advEnd = lines.size
+        for (i in adv + 1 until lines.size) {
+            val l = lines[i]
+            if (l.isNotBlank() && !l[0].isWhitespace() && !l.startsWith("#")) { advEnd = i; break }
+        }
+        val bed = (adv + 1 until advEnd).firstOrNull { lines[it].trimEnd() == "  bedrock:" } ?: return null
+        var bedEnd = advEnd
+        for (i in bed + 1 until advEnd) {
+            val l = lines[i]
+            if (l.isNotBlank() && !l.startsWith("    ") && !l.trimStart().startsWith("#")) { bedEnd = i; break }
+        }
+        return (bed + 1 until bedEnd).firstOrNull { lines[it].trimStart().startsWith("$key:") }
+            ?.let { lines[it].substringAfter(":").trim().substringBefore(" #").trim() }
+    }
+
+    /** 设置 YAML 里 advanced -> bedrock -> key；兼容 App 精简骨架与 Geyser 自动生成的完整 config.yml */
+    internal fun setAdvancedBedrockFlag(text: String, key: String, value: String): String {
+        val lines = text.lines().toMutableList()
+        val adv = lines.indexOfFirst { it.trimEnd() == "advanced:" }
+        if (adv < 0) return text.trimEnd() + "\nadvanced:\n  bedrock:\n    $key: $value\n"
+        var advEnd = lines.size
+        for (i in adv + 1 until lines.size) {
+            val l = lines[i]
+            if (l.isNotBlank() && !l[0].isWhitespace() && !l.startsWith("#")) { advEnd = i; break }
+        }
+        val bed = (adv + 1 until advEnd).firstOrNull { lines[it].trimEnd() == "  bedrock:" }
+        if (bed == null) {
+            var ins = adv + 1
+            for (i in adv + 1 until advEnd) if (lines[i].startsWith(" ")) ins = i + 1
+            lines.addAll(ins, listOf("  bedrock:", "    $key: $value"))
+            return lines.joinToString("\n")
+        }
+        var bedEnd = advEnd
+        for (i in bed + 1 until advEnd) {
+            val l = lines[i]
+            if (l.isNotBlank() && !l.startsWith("    ") && !l.trimStart().startsWith("#")) { bedEnd = i; break }
+        }
+        val idx = (bed + 1 until bedEnd).firstOrNull { lines[it].trimStart().startsWith("$key:") }
+        if (idx != null) {
+            lines[idx] = "    $key: $value"
+        } else {
+            var ins = bed + 1
+            for (i in bed + 1 until bedEnd) if (lines[i].startsWith("    ")) ins = i + 1
+            lines.add(ins, "    $key: $value")
+        }
+        return lines.joinToString("\n")
+    }
 }
