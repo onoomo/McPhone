@@ -47,6 +47,15 @@ public class MineShop implements Listener {
     public static final int MAX_UPGRADE_LEVEL = 5;
     private static final String[] UPGRADE_NAMES = {"普通", "精良", "稀有", "史诗", "传说", "神话"};
     private static final double[] UPGRADE_PRICES = {0, 80, 180, 360, 700, 1200};
+    /** 钓竿专属升级：Lv.0 普通 → Lv.6 神话，速度 / 数量 / 稀有度 / 售价加成逐级提升 */
+    public static final int MAX_ROD_LEVEL = 6;
+    private static final String[] ROD_NAMES = {"普通", "灵巧", "幸运", "宝藏", "深渊", "传说", "神话"};
+    private static final double[] ROD_PRICES = {0, 60, 140, 280, 520, 900, 1500};
+    private static final int[][] ROD_COUNT = {{1, 1}, {1, 1}, {2, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}};
+    private static final int[] ROD_MIN_TICKS = {24, 18, 16, 14, 12, 10, 8};
+    private static final int[] ROD_MAX_TICKS = {48, 36, 30, 26, 22, 18, 16};
+    private static final double[] ROD_RARE = {1.0, 1.25, 1.6, 2.2, 3.2, 4.5, 7.0};
+    private static final int[] ROD_BONUS = {0, 10, 20, 30, 45, 60, 80};
     public static final int[] SLOTS = {
             10,11,12,13,14,15,16, 19,20,21,22,23,24,25,
             28,29,30,31,32,33,34, 37,38,39,40,41,42,43,
@@ -92,6 +101,8 @@ public class MineShop implements Listener {
     public final NamespacedKey SHOP_KEY;
     public final NamespacedKey OUTSIDE_KEY;
     public final NamespacedKey UPGRADE_KEY;
+    public final NamespacedKey ROD_KEY;
+    public final NamespacedKey ROD_BONUS_KEY;
     public static final String SHOP_LORE = ChatColor.DARK_GRAY + "[矿场商店兑换 · 可带出]";
     public boolean enabled = true;
     /** 矿场与其他世界背包彻底隔离：进入时给外部物品打标，离开时原样保留，不误删 Gambler 等插件物品 */
@@ -109,6 +120,8 @@ public class MineShop implements Listener {
         this.SHOP_KEY = new NamespacedKey(plugin, "shop_bought");
         this.OUTSIDE_KEY = new NamespacedKey(plugin, "outside_item");
         this.UPGRADE_KEY = new NamespacedKey(plugin, "upgrade_level");
+        this.ROD_KEY = new NamespacedKey(plugin, "rod_level");
+        this.ROD_BONUS_KEY = new NamespacedKey(plugin, "rod_bonus");
         defaults();
     }
 
@@ -632,6 +645,12 @@ public class MineShop implements Listener {
             if (slot == 22) { doUpgrade(p); openUpgrade(p); return; }
             return;
         }
+        if (h.page.equals("rod-upgrade")) {
+            if (slot == 8) { p.closeInventory(); return; }
+            if (slot == 6) { openTool(p); return; }
+            if (slot == 22) { doRodUpgrade(p); openUpgrade(p); return; }
+            return;
+        }
         if (h.page.equals("fish")) {
             if (slot == 8) { p.closeInventory(); return; }
             if (slot == 45) {
@@ -641,13 +660,17 @@ public class MineShop implements Listener {
                 return;
             }
             Material fish = e.getCurrentItem().getType();
-            Double price = fishPrices.get(fish);
-            if (price == null) return;
-            if (!takeOne(p, fish)) {
+            Double base = fishPrices.get(fish);
+            if (base == null) return;
+            ItemStack sample = firstOf(p, fish);
+            if (sample == null) {
                 p.sendMessage(plugin.TAG + ChatColor.RED + "背包里没有 " + MineFishing.cn(fish));
                 return;
             }
-            addPoints(p, price, "池塘出售 " + MineFishing.cn(fish));
+            double price = bonusPrice(sample, base);
+            if (!takeOne(p, fish)) return;
+            addPoints(p, price, "池塘出售 " + MineFishing.cn(fish)
+                    + (rodBonus(sample) > 0 ? "（钓竿加成 +" + rodBonus(sample) + "%）" : ""));
             openFish(p);
             return;
         }
@@ -800,34 +823,25 @@ public class MineShop implements Listener {
         for (Map.Entry<Material, Double> e : orePrices.entrySet()) {
             Material ore = e.getKey();
             done.add(ore);
-            int n = count(p, ore);
-            if (n <= 0) continue;
-            double price = e.getValue() * n;
-            takeItems(p, ore, n);
-            sold += n;
-            total += price;
+            double[] r = takeAndValue(p, ore, e.getValue());
+            sold += (int) r[0];
+            total += r[1];
         }
-        // 池塘渔获一起结算（与矿物同价的按矿物价，不重复扣）
+        // 池塘渔获一起结算（与矿物同价的按矿物价，不重复扣；升级钓竿渔获带售价加成）
         for (Map.Entry<Material, Double> e : fishPrices.entrySet()) {
             Material fish = e.getKey();
             if (done.contains(fish)) continue;
-            int n = count(p, fish);
-            if (n <= 0) continue;
-            double price = e.getValue() * n;
-            takeItems(p, fish, n);
-            sold += n;
-            total += price;
+            double[] r = takeAndValue(p, fish, e.getValue());
+            sold += (int) r[0];
+            total += r[1];
         }
         // 兼容精准采集挖出的矿石方块：按对应矿物单价一起结算
         for (Material block : Mine.ALL_ORES) {
             Material ore = Mine.toMineral(block);
             if (ore == null || !orePrices.containsKey(ore)) continue;
-            int n = count(p, block);
-            if (n <= 0) continue;
-            double price = orePrices.get(ore) * n;
-            takeItems(p, block, n);
-            sold += n;
-            total += price;
+            double[] r = takeAndValue(p, block, orePrices.get(ore));
+            sold += (int) r[0];
+            total += r[1];
         }
         if (total > 0) addPoints(p, total, "矿场批量出售 " + sold + " 个矿物/渔获");
         return sold;
@@ -838,15 +852,47 @@ public class MineShop implements Listener {
         int sold = 0;
         double total = 0;
         for (Map.Entry<Material, Double> e : fishPrices.entrySet()) {
-            int n = count(p, e.getKey());
-            if (n <= 0) continue;
-            double price = e.getValue() * n;
-            takeItems(p, e.getKey(), n);
-            sold += n;
-            total += price;
+            double[] r = takeAndValue(p, e.getKey(), e.getValue());
+            sold += (int) r[0];
+            total += r[1];
         }
         if (total > 0) addPoints(p, total, "池塘出售 " + sold + " 个渔获");
         return sold;
+    }
+
+    /** 逐件取出背包内指定物品，按钓竿升级加成结算，返回 [件数, 总积分] */
+    private double[] takeAndValue(Player p, Material mat, double basePrice) {
+        int n = 0;
+        double total = 0;
+        for (ItemStack it : p.getInventory().getContents()) {
+            if (it == null || it.getType() != mat) continue;
+            while (it.getAmount() > 0) {
+                total += bonusPrice(it, basePrice);
+                it.setAmount(it.getAmount() - 1);
+                n++;
+            }
+        }
+        return new double[]{n, total};
+    }
+
+    /** 钓竿专属升级带来的渔获售价加成（百分比，0 ~ 80） */
+    public int rodBonus(ItemStack it) {
+        if (it == null || it.getType().isAir()) return 0;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return 0;
+        Integer v = meta.getPersistentDataContainer().get(ROD_BONUS_KEY, PersistentDataType.INTEGER);
+        return v == null ? 0 : Math.max(0, Math.min(ROD_BONUS[MAX_ROD_LEVEL], v));
+    }
+
+    public double bonusPrice(ItemStack it, double base) {
+        return base * (1.0 + rodBonus(it) / 100.0);
+    }
+
+    private ItemStack firstOf(Player p, Material mat) {
+        for (ItemStack it : p.getInventory().getContents()) {
+            if (it != null && it.getType() == mat && it.getAmount() > 0) return it;
+        }
+        return null;
     }
 
     private boolean takeOne(Player p, Material mat) {
@@ -971,12 +1017,14 @@ public class MineShop implements Listener {
                 ChatColor.GRAY + "只能放在 1-6 档矿场区域内（矿场外禁止放），自动挖所属矿场",
                 ChatColor.GREEN + "Lv.1 只能挖石头/煤/铜/铁，升级才解锁钻石等稀有矿",
                 ChatColor.YELLOW + "右键机器人: 领取积分 / 升级 / 收回；/rmine bots 查看"));
-        inv.setItem(34, item(Material.FISHING_ROD, ChatColor.AQUA + "12. 中心钓鱼池塘",
+        inv.setItem(34, item(Material.FISHING_ROD, ChatColor.AQUA + "12. 中心钓鱼池塘 · 钓竿专属升级",
                 ChatColor.WHITE + "中心平台东北侧有一方水池，手持钓竿抛竿即可钓鱼",
                 ChatColor.GRAY + "钓到鱼 / 宝藏 / 稀有珍品，带可带出标记",
                 ChatColor.GRAY + "池塘旁「炼药锅」= 渔获收购桶，点开一键卖渔获",
                 ChatColor.GREEN + "讲台「一键出售」也会把渔获与矿物一起结算",
-                ChatColor.YELLOW + "没钓竿可在中心工具商店用积分兑换（FISHING_ROD）"));
+                ChatColor.YELLOW + "没钓竿可在中心工具商店用积分兑换（FISHING_ROD）",
+                ChatColor.GOLD + "手持钓竿点中心「铁砧」→ 专属升级 Lv.1~Lv.6",
+                ChatColor.GRAY + "咬钩更快 / 一次多钓 / 稀有加权 / 渔获售价最高 +80%"));
         inv.setItem(32, item(Material.COMPASS, ChatColor.AQUA + "9. 常用命令",
                 ChatColor.YELLOW + "/rmine guide   打开本说明页",
                 ChatColor.YELLOW + "/rmine help    查看全部命令",
@@ -1052,7 +1100,8 @@ public class MineShop implements Listener {
                 ChatColor.GRAY + "首次进入矿场赠送 " + fmt(welcomePoints) + " 积分",
                 ChatColor.GRAY + "点击工具扣除积分并领取（兑换物可带出矿场）"));
         inv.setItem(5, item(Material.ANVIL, ChatColor.GOLD + "工具升级台 · 强化手持工具",
-                ChatColor.GRAY + "矿场积分升级 Lv.1 ~ Lv.5（材质 + 附魔）",
+                ChatColor.GRAY + "普通工具 Lv.1 ~ Lv.5（材质 + 附魔）",
+                ChatColor.AQUA + "手持钓竿进入 1 ~ 6 级专属升级（咬钩/数量/稀有/售价）",
                 ChatColor.YELLOW + "点击前往升级"));
         inv.setItem(6, item(Material.BOOK, ChatColor.AQUA + "怎么获得 · 玩法说明",
                 ChatColor.GRAY + "矿场 / 矿物 / 积分 / 物品 / 管理杖获取方式"));
@@ -1129,8 +1178,12 @@ public class MineShop implements Listener {
 
     // ==================== 中心工具升级系统（手持工具 → 矿场积分逐级升级） ====================
 
-    /** 中心工具升级台：点击铁砧打开，手持工具消耗矿场积分逐级提升材质与附魔 */
+    /** 中心工具升级台：手持钓竿走 1-6 级专属升级，其他工具走通用 1-5 级升级 */
     public void openUpgrade(Player p) {
+        if (isFishingRod(p.getInventory().getItemInMainHand())) {
+            openRodUpgrade(p);
+            return;
+        }
         Inventory inv = Bukkit.createInventory(new ShopHolder("upgrade", 0), 54,
                 ChatColor.AQUA + "✦ 中心工具升级台 · 强化手持工具");
         border(inv);
@@ -1305,6 +1358,199 @@ public class MineShop implements Listener {
         it.setItemMeta(meta);
     }
 
+    // ==================== 钓竿专属升级（Lv.1 ~ Lv.6） ====================
+
+    public static String rodName(int lv) {
+        return ROD_NAMES[Math.max(0, Math.min(MAX_ROD_LEVEL, lv))];
+    }
+
+    public static double rodPrice(int lv) {
+        return ROD_PRICES[Math.max(0, Math.min(MAX_ROD_LEVEL, lv))];
+    }
+
+    public static int rodBonusOfLevel(int lv) {
+        return ROD_BONUS[Math.max(0, Math.min(MAX_ROD_LEVEL, lv))];
+    }
+
+    /** 咬钩延迟下限（tick），等级越高越快 */
+    public static int rodMinTicks(int lv) {
+        return ROD_MIN_TICKS[Math.max(0, Math.min(MAX_ROD_LEVEL, lv))];
+    }
+
+    /** 咬钩延迟上限（tick） */
+    public static int rodMaxTicks(int lv) {
+        return ROD_MAX_TICKS[Math.max(0, Math.min(MAX_ROD_LEVEL, lv))];
+    }
+
+    /** 稀有珍品权重倍率 */
+    public static double rodRareMul(int lv) {
+        return ROD_RARE[Math.max(0, Math.min(MAX_ROD_LEVEL, lv))];
+    }
+
+    /** 单次抛竿渔获件数区间 [最少, 最多] */
+    public static int[] rodCountRange(int lv) {
+        return ROD_COUNT[Math.max(0, Math.min(MAX_ROD_LEVEL, lv))];
+    }
+
+    public boolean isFishingRod(ItemStack it) {
+        return it != null && it.getType() == Material.FISHING_ROD;
+    }
+
+    /** 读取钓竿专属等级（PDC 优先，兼容旧 lore 文本） */
+    public int rodLevel(ItemStack it) {
+        if (!isFishingRod(it)) return 0;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return 0;
+        Integer v = meta.getPersistentDataContainer().get(ROD_KEY, PersistentDataType.INTEGER);
+        if (v != null) return Math.max(0, Math.min(MAX_ROD_LEVEL, v));
+        if (meta.hasLore()) {
+            for (String line : meta.getLore()) {
+                if (line != null && line.contains("[矿场钓竿 Lv.")) {
+                    try {
+                        String num = line.substring(line.indexOf("[矿场钓竿 Lv.") + "[矿场钓竿 Lv.".length());
+                        int end = num.indexOf(']');
+                        if (end > 0) return Math.max(0, Math.min(MAX_ROD_LEVEL, Integer.parseInt(num.substring(0, end).trim())));
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+        return 0;
+    }
+
+    /** 钓竿专属升级界面（手持钓竿时从工具升级台进入） */
+    public void openRodUpgrade(Player p) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("rod-upgrade", 0), 54,
+                ChatColor.AQUA + "✦ 钓竿专属升级 · Lv.1 ~ Lv.6");
+        border(inv);
+        inv.setItem(4, item(Material.FISHING_ROD, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
+                ChatColor.GRAY + "手持钓竿逐级强化：咬钩更快、一次多钓、稀有加权、渔获加价",
+                ChatColor.GOLD + "最高 Lv.6 神话 · 升级钓竿带可带出标记"));
+        inv.setItem(6, item(Material.SMITHING_TABLE, ChatColor.AQUA + "返回工具商店",
+                ChatColor.GRAY + "兑换普通钓竿 / 其他工具"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
+
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        int lv = rodLevel(hand);
+        boolean valid = isFishingRod(hand);
+        ItemStack display = !valid
+                ? item(Material.BARRIER, ChatColor.RED + "请手持钓竿",
+                    ChatColor.GRAY + "在中心工具商店可兑换 FISHING_ROD")
+                : hand.clone();
+        ItemMeta dm = display.getItemMeta();
+        if (dm != null) {
+            List<String> lore = dm.hasLore() ? new ArrayList<>(dm.getLore()) : new ArrayList<>();
+            lore.removeIf(s -> s != null && s.contains("[钓竿升级预览"));
+            lore.add(ChatColor.GOLD + "[钓竿升级预览] 当前 Lv." + lv + " " + rodName(lv));
+            if (valid && lv < MAX_ROD_LEVEL) {
+                int[] nextCnt = rodCountRange(lv + 1);
+                lore.add(ChatColor.AQUA + "下一级: Lv." + (lv + 1) + " " + rodName(lv + 1));
+                lore.add(ChatColor.YELLOW + "升级费用: " + fmt(rodPrice(lv + 1)) + " 矿场积分");
+                lore.add(ChatColor.GRAY + "单次 " + nextCnt[0] + "~" + nextCnt[1] + " 件 · 稀有 ×"
+                        + fmt(rodRareMul(lv + 1)) + " · 售价 +" + rodBonusOfLevel(lv + 1) + "%");
+            } else if (!valid) {
+                lore.add(ChatColor.RED + "只有钓竿可在此升级");
+            } else {
+                lore.add(ChatColor.GREEN + "已达满级 Lv.6 神话");
+            }
+            dm.setLore(lore);
+            display.setItemMeta(dm);
+        }
+        inv.setItem(20, display);
+
+        if (!valid) {
+            inv.setItem(22, item(Material.BARRIER, ChatColor.RED + "请先手持钓竿",
+                    ChatColor.GRAY + "主手持钓竿即可升级专属属性"));
+        } else if (lv >= MAX_ROD_LEVEL) {
+            inv.setItem(22, item(Material.GOLD_BLOCK, ChatColor.GREEN + "已满级 Lv.6 神话钓竿",
+                    ChatColor.GRAY + "必出稀有珍品 · 售价 +80%"));
+        } else {
+            int next = lv + 1;
+            double price = rodPrice(next);
+            int[] cnt = rodCountRange(next);
+            inv.setItem(22, item(Material.ENCHANTED_BOOK,
+                    ChatColor.GOLD + "点击升级 → Lv." + next + " " + rodName(next) + "钓竿",
+                    ChatColor.GRAY + "咬钩 " + (rodMinTicks(next) / 20.0) + "~" + (rodMaxTicks(next) / 20.0) + " 秒",
+                    ChatColor.AQUA + "单次 " + cnt[0] + "~" + cnt[1] + " 件渔获",
+                    ChatColor.AQUA + "稀有加权 ×" + fmt(rodRareMul(next))
+                            + (next == MAX_ROD_LEVEL ? " · 每竿必出珍品" : ""),
+                    ChatColor.YELLOW + "渔获售价 +" + rodBonusOfLevel(next) + "%",
+                    ChatColor.YELLOW + "消耗 " + fmt(price) + " 矿场积分",
+                    (balance(p) >= price ? ChatColor.GREEN + "● 积分足够" : ChatColor.RED + "○ 积分不足"),
+                    ChatColor.GRAY + "专属附魔：诱饵 / 海之眷顾 / 耐久 / 经验修补"));
+        }
+        inv.setItem(24, item(Material.BOOK, ChatColor.AQUA + "钓竿升级说明",
+                ChatColor.GRAY + "只对中心池塘钓鱼生效，可在池塘旁收购桶卖渔获",
+                ChatColor.GRAY + "等级越高：咬钩越快、一次钓得越多、越容易出珍品",
+                ChatColor.GREEN + "带升级标记的钓竿钓到的渔获自带加价",
+                ChatColor.YELLOW + "讲台一键出售也会按加价结算"));
+        for (int i = 1; i <= MAX_ROD_LEVEL; i++) {
+            int[] cnt = rodCountRange(i);
+            inv.setItem(28 + i, item(Material.FISHING_ROD,
+                    ChatColor.AQUA + "Lv." + i + " " + rodName(i),
+                    ChatColor.GRAY + "咬钩 " + (rodMinTicks(i) / 20.0) + "~" + (rodMaxTicks(i) / 20.0) + " 秒",
+                    ChatColor.GRAY + "单次 " + cnt[0] + "~" + cnt[1] + " 件 · 稀有 ×" + fmt(rodRareMul(i)),
+                    ChatColor.GOLD + "渔获售价 +" + rodBonusOfLevel(i) + "%"
+                            + (i == MAX_ROD_LEVEL ? " · 必出珍品" : ""),
+                    ChatColor.YELLOW + "升到本级: " + fmt(rodPrice(i)) + " 积分",
+                    (lv == i ? ChatColor.GREEN + "★ 当前等级" : ChatColor.GRAY + "目标等级")));
+        }
+        p.openInventory(inv);
+    }
+
+    /** 执行钓竿专属升级：扣积分 → 写钓竿等级 → 施加专属附魔 → 打可带出标记 */
+    private void doRodUpgrade(Player p) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (!isFishingRod(hand)) {
+            p.sendMessage(plugin.TAG + ChatColor.RED + "请手持钓竿再点击升级");
+            return;
+        }
+        int lv = rodLevel(hand);
+        if (lv >= MAX_ROD_LEVEL) {
+            p.sendMessage(plugin.TAG + ChatColor.YELLOW + "这根钓竿已是满级 Lv.6 神话");
+            return;
+        }
+        int next = lv + 1;
+        double price = rodPrice(next);
+        if (!spendPoints(p, price)) return;
+
+        ItemStack out = hand.clone();
+        applyRodEnchants(out, next);
+        ItemMeta meta = out.getItemMeta();
+        if (meta != null) {
+            meta.getPersistentDataContainer().set(ROD_KEY, PersistentDataType.INTEGER, next);
+            meta.getPersistentDataContainer().set(ROD_BONUS_KEY, PersistentDataType.INTEGER, rodBonusOfLevel(next));
+            meta.setDisplayName(ChatColor.AQUA + "【矿场钓竿 Lv." + next + "】" + rodName(next) + "钓竿");
+            List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+            lore.removeIf(s -> s != null && (s.contains("[矿场钓竿 Lv.") || s.contains("[钓竿升级预览")
+                    || s.contains("[矿场升级 Lv.") || s.equals(SHOP_LORE)));
+            int[] cnt = rodCountRange(next);
+            lore.add(ChatColor.GOLD + "[矿场钓竿 Lv." + next + "]");
+            lore.add(ChatColor.AQUA + "咬钩加速 · 单次 " + cnt[0] + "~" + cnt[1] + " 件渔获");
+            lore.add(ChatColor.AQUA + "稀有加权 ×" + fmt(rodRareMul(next))
+                    + " · 渔获售价 +" + rodBonusOfLevel(next) + "%");
+            meta.setLore(lore);
+            if (meta instanceof org.bukkit.inventory.meta.Damageable) {
+                ((org.bukkit.inventory.meta.Damageable) meta).setDamage(0);
+            }
+            out.setItemMeta(meta);
+        }
+        markShopItem(out);
+        p.getInventory().setItemInMainHand(out);
+        p.sendMessage(plugin.TAG + ChatColor.GREEN + "钓竿升级成功：Lv." + lv + " → Lv." + next
+                + " " + rodName(next) + "（消耗 " + fmt(price) + " 积分，可带出矿场）");
+    }
+
+    /** 钓竿专属附魔：诱饵 / 海之眷顾 / 耐久 / 经验修补，只升不降 */
+    private void applyRodEnchants(ItemStack it, int lv) {
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return;
+        meta.addEnchant(Enchantment.LURE, Math.min(3, lv), true);
+        if (lv >= 2) meta.addEnchant(Enchantment.LUCK_OF_THE_SEA, Math.min(3, lv - 1), true);
+        meta.addEnchant(Enchantment.UNBREAKING, Math.min(3, (lv + 1) / 2), true);
+        if (lv >= 5) meta.addEnchant(Enchantment.MENDING, 1, true);
+        it.setItemMeta(meta);
+    }
+
     /** OP 建材管理：轻点 +16 数量，长按删除 */
     public void openBuildAdmin(Player p, Mine m) {
         Inventory inv = Bukkit.createInventory(new ShopHolder("build-admin", m.id), 54,
@@ -1467,7 +1713,13 @@ public class MineShop implements Listener {
         }
         if (sub.equals("upgrade")) {
             if (!(s instanceof Player)) { s.sendMessage("仅玩家可打开工具升级台"); return true; }
-            openUpgrade((Player) s);
+            if (a.length >= 3 && a[2].equalsIgnoreCase("rod")) openRodUpgrade((Player) s);
+            else openUpgrade((Player) s);
+            return true;
+        }
+        if (sub.equals("rod")) {
+            if (!(s instanceof Player)) { s.sendMessage("仅玩家可打开钓竿升级台"); return true; }
+            openRodUpgrade((Player) s);
             return true;
         }
         if (sub.equals("fish")) {
@@ -1539,7 +1791,7 @@ public class MineShop implements Listener {
             }
             return true;
         }
-        s.sendMessage(plugin.TAG + ChatColor.YELLOW + "/rmine shop score [矿物 积分]  |  /rmine shop build set <物品> <数量> <积分>  |  /rmine shop tool set <工具> <数量> <积分>  |  /rmine shop fish [set 渔获 积分]  |  /rmine shop upgrade  |  /rmine shop list");
+        s.sendMessage(plugin.TAG + ChatColor.YELLOW + "/rmine shop score [矿物 积分]  |  /rmine shop build set <物品> <数量> <积分>  |  /rmine shop tool set <工具> <数量> <积分>  |  /rmine shop fish [set 渔获 积分]  |  /rmine shop upgrade [rod]  |  /rmine shop rod  |  /rmine shop list");
         return true;
     }
 
@@ -1560,7 +1812,8 @@ public class MineShop implements Listener {
 
     public List<String> tab(String[] a) {
         List<String> out = new ArrayList<>();
-        if (a.length == 2) out.addAll(Arrays.asList("score", "build", "tool", "upgrade", "fish", "list", "check"));
+        if (a.length == 2) out.addAll(Arrays.asList("score", "build", "tool", "upgrade", "rod", "fish", "list", "check"));
+        else if (a.length == 3 && a[1].equalsIgnoreCase("upgrade")) out.add("rod");
         else if (a.length == 3 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("tool")))
             out.addAll(Arrays.asList("set", "add", "remove", "admin"));
         else if (a.length == 4 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("score") || a[1].equalsIgnoreCase("tool"))) {

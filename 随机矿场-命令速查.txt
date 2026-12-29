@@ -52,6 +52,9 @@
                            添加或修改中心工具商店工具及积分价格
 /rmine shop tool remove <工具>     下架中心工具商店工具
 /rmine shop fish set <渔获> <积分>  改池塘渔获收购价（OP）
+/rmine shop upgrade        打开中心工具升级台（手持钓竿自动进入钓竿专属升级）
+/rmine shop rod            打开钓竿专属升级台（Lv.1~Lv.6）
+/rmine shop upgrade rod    同上，打开钓竿专属升级台
 /rmine shop list           查看商店完整清单（含渔获收购价）
 /rmine shop check          查看 6 档商店与中心工具商店/升级台/收购桶坐标
 /rmine shop score          打开矿物换积分商店（玩家）

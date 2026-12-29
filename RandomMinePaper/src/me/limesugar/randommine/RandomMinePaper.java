@@ -797,7 +797,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         s.sendMessage(ChatColor.YELLOW + "/rmine area <1-6> <x1> <y1> <z1> <x2> <y2> <z2>" + ChatColor.GRAY + " 用坐标指定区域");
         s.sendMessage(ChatColor.YELLOW + "/rmine region <1-6> [宽] [高] [深]" + ChatColor.GRAY + " 以站立处中心重设区域");
         s.sendMessage(ChatColor.YELLOW + "/rmine setworld [世界]" + ChatColor.GRAY + " 全部矿场切换世界");
-        s.sendMessage(ChatColor.YELLOW + "/rmine shop score [矿物 积分] | shop build set <物品> <数量> <积分> | shop tool set <工具> <数量> <积分> | shop list" + ChatColor.GRAY + " 商店管理");
+        s.sendMessage(ChatColor.YELLOW + "/rmine shop score [矿物 积分] | shop build set <物品> <数量> <积分> | shop tool set <工具> <数量> <积分> | shop fish [set 渔获 积分] | shop rod | shop upgrade [rod] | shop list" + ChatColor.GRAY + " 商店管理");
         s.sendMessage(ChatColor.YELLOW + "/rmine points" + ChatColor.GRAY + " 查看积分；矿场内部入口两侧两座商店（矿物换积分 / 积分换物品）可直接点开");
         s.sendMessage(ChatColor.YELLOW + "/rmine void" + ChatColor.GRAY + " OP 重建虚空世界并重新布局 6 档");
         s.sendMessage(ChatColor.YELLOW + "/rmine auto | toggle <1-6> | reload" + ChatColor.GRAY + " 全局定时开关 / 启停档位 / 重载");

@@ -35,8 +35,8 @@ public class MineFishing implements Listener {
     /** 最近发放时间，避免原版 CAUGHT_FISH 与自定义奖励重复 */
     private final Map<UUID, Long> granted = new HashMap<>();
 
-    /** 权重渔获表：普通鱼 / 水产宝藏 / 稀有珍品 */
-    private static final Material[] LOOT = {
+    /** 分层渔获表：普通鱼获 / 水产宝藏 / 稀有珍品（钓竿等级只放大后两层权重） */
+    private static final Material[] COMMON = {
             Material.COD, Material.COD, Material.COD,
             Material.SALMON, Material.SALMON,
             Material.TROPICAL_FISH, Material.TROPICAL_FISH,
@@ -44,10 +44,14 @@ public class MineFishing implements Listener {
             Material.PRISMARINE_SHARD, Material.PRISMARINE_SHARD,
             Material.RAW_IRON, Material.RAW_IRON,
             Material.LAPIS_LAZULI, Material.QUARTZ, Material.AMETHYST_SHARD,
-            Material.RAW_GOLD, Material.RAW_GOLD,
+            Material.RAW_GOLD, Material.RAW_GOLD
+    };
+    private static final Material[] TREASURE = {
             Material.NAME_TAG, Material.SADDLE,
             Material.NAUTILUS_SHELL, Material.GOLDEN_APPLE,
-            Material.DIAMOND, Material.EMERALD,
+            Material.DIAMOND, Material.EMERALD
+    };
+    private static final Material[] RARE = {
             Material.TOTEM_OF_UNDYING, Material.HEART_OF_THE_SEA,
             Material.ENCHANTED_GOLDEN_APPLE, Material.ELYTRA
     };
@@ -100,20 +104,20 @@ public class MineFishing implements Listener {
             if (now - granted.getOrDefault(id, 0L) < 2500L) return;
             if (pending.containsKey(id)) return;
             pending.put(id, now);
-            long delay = 24L + rnd.nextInt(24); // 1.2 ~ 2.4 秒，Java / 基岩端都能稳定触发
+            // 钓竿专属升级：等级越高咬钩越快（Lv.0 1.2~2.4 秒 → Lv.6 0.4~0.8 秒）
+            int lv = plugin.shop.rodLevel(heldRod(p));
+            int minTicks = MineShop.rodMinTicks(lv), maxTicks = MineShop.rodMaxTicks(lv);
+            long delay = minTicks + rnd.nextInt(Math.max(1, maxTicks - minTicks + 1));
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 Long start = pending.remove(id);
                 if (start == null) return;
                 if (!p.isOnline() || !plugin.voidWorld.worldName.equals(p.getWorld().getName())) return;
-                ItemStack rod = p.getInventory().getItemInMainHand();
-                if (rod == null || rod.getType() != Material.FISHING_ROD) {
-                    rod = p.getInventory().getItemInOffHand();
-                }
-                if (rod == null || rod.getType() != Material.FISHING_ROD) return;
+                ItemStack rod = heldRod(p);
+                if (rod == null) return;
                 if (hook == null || !hook.isValid()) return;
                 granted.put(id, System.currentTimeMillis());
                 hook.remove();
-                giveCatch(p, rollCatch());
+                giveCatch(p, plugin.shop.rodLevel(rod));
             }, delay);
             return;
         }
@@ -130,7 +134,7 @@ public class MineFishing implements Listener {
                 Entity caught = e.getCaught();
                 if (caught != null) caught.remove();
                 e.setCancelled(true);
-                giveCatch(p, rollCatch());
+                giveCatch(p, plugin.shop.rodLevel(heldRod(p)));
             }
             return;
         }
@@ -143,32 +147,73 @@ public class MineFishing implements Listener {
         }
     }
 
-    /** 按权重随机生成一件矿场渔获，并打上可带出标记 */
+    /** 主手优先取钓竿，兼容副手与基岩端 */
+    private ItemStack heldRod(Player p) {
+        ItemStack rod = p.getInventory().getItemInMainHand();
+        if (rod != null && rod.getType() == Material.FISHING_ROD) return rod;
+        rod = p.getInventory().getItemInOffHand();
+        return (rod != null && rod.getType() == Material.FISHING_ROD) ? rod : null;
+    }
+
+    /** 兼容旧调用：未升级钓竿 */
     public ItemStack rollCatch() {
-        Material mat = LOOT[rnd.nextInt(LOOT.length)];
-        double price = plugin.shop.fishPrices.getOrDefault(mat, 10.0);
+        return rollCatch(0, false);
+    }
+
+    public ItemStack rollCatch(int rodLevel) {
+        return rollCatch(rodLevel, false);
+    }
+
+    /** 按钓竿等级加权抽取渔获，并写入售价加成标记与可带出标记 */
+    private ItemStack rollCatch(int rodLevel, boolean forceRare) {
+        double rareMul = MineShop.rodRareMul(rodLevel);
+        double wCommon = 100.0;
+        double wTreasure = 28.0 * rareMul;
+        double wRare = 8.0 * rareMul;
+        double r = forceRare ? -1 : rnd.nextDouble() * (wCommon + wTreasure + wRare);
+        Material[] pool = forceRare || r >= wCommon + wTreasure ? RARE
+                : (r >= wCommon ? TREASURE : COMMON);
+        Material mat = pool[rnd.nextInt(pool.length)];
+        int bonus = MineShop.rodBonusOfLevel(rodLevel);
+        double price = plugin.shop.fishPrices.getOrDefault(mat, 10.0) * (1.0 + bonus / 100.0);
         ItemStack it = new ItemStack(mat);
         ItemMeta meta = it.getItemMeta();
         if (meta != null) {
             meta.setDisplayName(ChatColor.AQUA + "【矿场渔获】" + cn(mat));
             List<String> lore = new ArrayList<>(Arrays.asList(
-                    ChatColor.GOLD + "收购价: " + plugin.shop.fmt(price) + " 积分",
+                    ChatColor.GOLD + "收购价: " + plugin.shop.fmt(price) + " 积分"
+                            + (bonus > 0 ? ChatColor.GREEN + "（钓竿 +" + bonus + "%）" : ""),
                     ChatColor.GRAY + "池塘旁收购桶 / 矿场讲台可卖出",
                     ChatColor.YELLOW + "点击池塘收购桶一键出售渔获"
             ));
             meta.setLore(lore);
             meta.getPersistentDataContainer().set(plugin.shop.SHOP_KEY, PersistentDataType.BYTE, (byte) 1);
+            if (bonus > 0) meta.getPersistentDataContainer().set(plugin.shop.ROD_BONUS_KEY, PersistentDataType.INTEGER, bonus);
             it.setItemMeta(meta);
         }
         return plugin.shop.markShopItem(it);
     }
 
-    private void giveCatch(Player p, ItemStack it) {
-        Map<Integer, ItemStack> left = p.getInventory().addItem(it);
-        if (!left.isEmpty()) {
-            p.getWorld().dropItemNaturally(p.getLocation(), it);
+    /** 按钓竿等级发放 1~6 件渔获，Lv.6 每竿必出一件稀有珍品 */
+    private void giveCatch(Player p, int rodLevel) {
+        int[] range = MineShop.rodCountRange(rodLevel);
+        int count = range[0] + rnd.nextInt(Math.max(1, range[1] - range[0] + 1));
+        String lastName = "";
+        boolean forcedRare = false;
+        for (int i = 0; i < count; i++) {
+            boolean mustRare = rodLevel >= MineShop.MAX_ROD_LEVEL && i == 0;
+            ItemStack it = rollCatch(rodLevel, mustRare);
+            Map<Integer, ItemStack> left = p.getInventory().addItem(it);
+            if (!left.isEmpty()) {
+                p.getWorld().dropItemNaturally(p.getLocation(), it);
+            }
+            lastName = cn(it.getType());
+            if (mustRare) forcedRare = true;
         }
-        p.sendMessage(plugin.TAG + ChatColor.GREEN + "钓到 " + ChatColor.AQUA + "【矿场渔获】"
-                + cn(it.getType()) + ChatColor.GRAY + "（池塘旁收购桶或矿场讲台可卖出）");
+        p.sendMessage(plugin.TAG + ChatColor.GREEN + "钓到 " + ChatColor.AQUA + "【矿场渔获】×" + count
+                + (count == 1 ? " " + lastName : "")
+                + ChatColor.GRAY + "（池塘旁收购桶或矿场讲台可卖出）"
+                + (rodLevel > 0 ? ChatColor.GOLD + " · Lv." + rodLevel + " " + MineShop.rodName(rodLevel) + "钓竿" : "")
+                + (forcedRare ? ChatColor.LIGHT_PURPLE + " · 必出珍品！" : ""));
     }
 }
