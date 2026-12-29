@@ -196,6 +196,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         y.set("void-gate-v2", getConfig().getBoolean("void-gate-v2", false));
         y.set("void-gate-v3", getConfig().getBoolean("void-gate-v3", false));
         y.set("void-roof-v1", getConfig().getBoolean("void-roof-v1", false));
+        y.set("void-glass-block-v1", getConfig().getBoolean("void-glass-block-v1", false));
         ConfigurationSection sh = y.createSection("shop");
         shop.save(sh);
         ConfigurationSection bt = y.createSection("bots");

@@ -194,7 +194,7 @@ public class VoidWorld implements Listener {
                 int r2 = x * x + z * z;
                 if (r2 >= (R_OUT - 1) * (R_OUT - 1) && r2 <= R_OUT * R_OUT) {
                     if (nearAnyBridge(x, z, 3)) continue;
-                    w.getBlockAt(x, WALK_Y, z).setType(Material.GLASS_PANE, false);
+                    w.getBlockAt(x, WALK_Y, z).setType(GATE_BLOCK, false);
                 }
             }
         }
@@ -437,7 +437,7 @@ public class VoidWorld implements Listener {
                 }
                 boolean corner = (x == bx0 || x == bx1) && (z == bz0 || z == bz1);
                 // 用海晶灯做灯柱（不是矿石，不会被矿场重置清掉）
-                Material mat = (corner || (x + z) % 6 == 0) ? Material.SEA_LANTERN : Material.GLASS_PANE;
+                Material mat = (corner || (x + z) % 6 == 0) ? Material.SEA_LANTERN : GATE_BLOCK;
                 for (int y = WALK_Y; y <= fenceTop; y++) {
                     w.getBlockAt(x, y, z).setType(mat, false);
                 }
@@ -492,7 +492,7 @@ public class VoidWorld implements Listener {
                 int fz = alongX ? cz + s : cz;
                 // 不占用中心金块按钮与工具商店所在位置
                 if (Math.abs(fx) <= 4 && Math.abs(fz) <= 4) continue;
-                Material mat = (i % 4 == 0) ? Material.SEA_LANTERN : Material.GLASS_PANE;
+                Material mat = (i % 4 == 0) ? Material.SEA_LANTERN : GATE_BLOCK;
                 for (int y = WALK_Y; y <= WALK_Y + 1; y++) {
                     w.getBlockAt(fx, y, fz).setType(mat, false);
                 }
@@ -566,6 +566,7 @@ public class VoidWorld implements Listener {
             plugin.getConfig().set("void-floating-text-v1", true);
             plugin.getConfig().set("void-chest-at-barrel-v1", true);
             plugin.getConfig().set("void-gate-v2", true);
+            plugin.getConfig().set("void-glass-block-v1", true);
             plugin.persistConfig();
             if (fixedY) {
                 for (Mine m : plugin.mines.values()) plugin.queueReset(m, false, "修正矿场向上生成");
@@ -608,6 +609,12 @@ public class VoidWorld implements Listener {
                 plugin.getConfig().set("void-roof-v1", true);
                 plugin.persistConfig();
             }
+            if (!plugin.getConfig().getBoolean("void-glass-block-v1", false)) {
+                // 旧存档：所有玻璃板统一换成整块玻璃块（完整碰撞箱，防玩家误以为能从缝里出去）
+                patchGlassBlocks();
+                plugin.getConfig().set("void-glass-block-v1", true);
+                plugin.persistConfig();
+            }
         }
     }
 
@@ -620,6 +627,32 @@ public class VoidWorld implements Listener {
             buildMineRoof(w, m);
         }
         plugin.getLogger().info("矿场虚空世界已补封顶：6 档矿场顶部已用实心玻璃封闭");
+    }
+
+    /** 旧存档加固：把全世界残留的玻璃板全部换成整块玻璃块（完整碰撞箱，消除薄板缝与基岩版穿板） */
+    public void patchGlassBlocks() {
+        World w = world();
+        if (w == null) return;
+        int maxAbs = 0, maxY = WALK_Y + 2;
+        for (Mine m : plugin.mines.values()) {
+            if (!worldName.equals(m.world)) continue;
+            maxAbs = Math.max(maxAbs, Math.max(Math.abs(m.minX - 1), Math.max(Math.abs(m.maxX + 1),
+                    Math.max(Math.abs(m.minZ - 1), Math.abs(m.maxZ + 1)))));
+            maxY = Math.max(maxY, roofY(m));
+        }
+        int changed = 0;
+        for (int x = -maxAbs; x <= maxAbs; x++) {
+            for (int z = -maxAbs; z <= maxAbs; z++) {
+                for (int y = WALK_Y; y <= maxY; y++) {
+                    Block b = w.getBlockAt(x, y, z);
+                    if (b.getType() == Material.GLASS_PANE) {
+                        b.setType(GATE_BLOCK, false);
+                        changed++;
+                    }
+                }
+            }
+        }
+        plugin.getLogger().info("矿场边界已加固：玻璃板全部换成整块玻璃块（共 " + changed + " 格）");
     }
 
     /** 清理旧版门口残留玻璃板（箱子保留），新版门块由动态门系统按需生成 */
@@ -658,7 +691,7 @@ public class VoidWorld implements Listener {
                             : (z == bz1 && Math.abs(x - gateX) <= 1);
                     if (gate) continue; // 门口 3 格由动态门系统维护，不覆盖箱子与门
                     boolean corner = (x == bx0 || x == bx1) && (z == bz0 || z == bz1);
-                    Material mat = (corner || (x + z) % 6 == 0) ? Material.SEA_LANTERN : Material.GLASS_PANE;
+                    Material mat = (corner || (x + z) % 6 == 0) ? Material.SEA_LANTERN : GATE_BLOCK;
                     for (int y = WALK_Y; y <= top; y++) {
                         Block b = w.getBlockAt(x, y, z);
                         Material t = b.getType();
