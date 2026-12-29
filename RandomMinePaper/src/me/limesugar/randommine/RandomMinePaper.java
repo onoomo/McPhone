@@ -195,6 +195,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         y.set("void-chest-at-barrel-v1", getConfig().getBoolean("void-chest-at-barrel-v1", false));
         y.set("void-gate-v2", getConfig().getBoolean("void-gate-v2", false));
         y.set("void-gate-v3", getConfig().getBoolean("void-gate-v3", false));
+        y.set("void-roof-v1", getConfig().getBoolean("void-roof-v1", false));
         ConfigurationSection sh = y.createSection("shop");
         shop.save(sh);
         ConfigurationSection bt = y.createSection("bots");
@@ -1343,6 +1344,12 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         if (voidWorld.isGateBlock(b) || voidWorld.isGateButton(b)) {
             e.setCancelled(true);
             p.sendMessage(TAG + ChatColor.RED + "这是矿场入口边界/离开按钮，不能破坏；请点击门口的石头按钮出去");
+            return;
+        }
+        // 矿场封顶受保护，任何人都不能拆（防止从顶部翻出或掉出清空）
+        if (voidWorld.isRoofBlock(b)) {
+            e.setCancelled(true);
+            p.sendMessage(TAG + ChatColor.RED + "这是矿场顶部封盖，不能破坏；请点击门口的石头按钮出去");
             return;
         }
         // 机器人产出箱受保护，不能挖（否则会丢失箱内矿物）

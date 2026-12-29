@@ -85,6 +85,11 @@ public class VoidWorld implements Listener {
         return WALK_Y + Math.max(3, (m.maxY - m.minY + 1) + 1);
     }
 
+    /** 矿场封顶高度：紧贴外圈高墙顶部上方，彻底封死从顶部翻出/爬上墙顶的路径 */
+    public static int roofY(Mine m) {
+        return fenceTop(m) + 1;
+    }
+
     public VoidWorld(RandomMinePaper plugin) {
         this.plugin = plugin;
     }
@@ -446,6 +451,33 @@ public class VoidWorld implements Listener {
         int tz = gateZ - inZ;
         paintGrass(w, sx, sz, tx, tz);
         fenceGrassRoad(w, sx, sz, tx, tz);
+        buildMineRoof(w, m);
+    }
+
+    /** 矿场封顶：整片实心玻璃盖住外圈上方，玩家挖通矿体爬到顶部也无法翻出 */
+    public void buildMineRoof(World w, Mine m) {
+        int bx0 = m.minX - 1, bx1 = m.maxX + 1;
+        int bz0 = m.minZ - 1, bz1 = m.maxZ + 1;
+        int ry = roofY(m);
+        for (int x = bx0; x <= bx1; x++) {
+            for (int z = bz0; z <= bz1; z++) {
+                boolean edge = x == bx0 || x == bx1 || z == bz0 || z == bz1;
+                Material mat = (edge && (x + z) % 6 == 0) ? Material.SEA_LANTERN : Material.GLASS;
+                w.getBlockAt(x, ry, z).setType(mat, false);
+            }
+        }
+    }
+
+    /** 是否为矿场封顶方块（禁止挖掘，防止拆顶从顶部绕出） */
+    public boolean isRoofBlock(Block b) {
+        if (b == null || !worldName.equals(b.getWorld().getName())) return false;
+        for (Mine m : plugin.mines.values()) {
+            if (!worldName.equals(m.world)) continue;
+            if (b.getY() != roofY(m)) continue;
+            if (b.getX() >= m.minX - 1 && b.getX() <= m.maxX + 1
+                    && b.getZ() >= m.minZ - 1 && b.getZ() <= m.maxZ + 1) return true;
+        }
+        return false;
     }
 
     /** 草路两侧加玻璃板 + 海晶灯护栏（末端 2 格留空，不挡矿场入口商店） */
@@ -570,7 +602,24 @@ public class VoidWorld implements Listener {
                 plugin.getConfig().set("void-gate-v3", true);
                 plugin.persistConfig();
             }
+            if (!plugin.getConfig().getBoolean("void-roof-v1", false)) {
+                // 旧存档：给 6 档矿场补实心玻璃顶，防止爬到矿体顶部翻出/被误判离场清空
+                patchRoofs();
+                plugin.getConfig().set("void-roof-v1", true);
+                plugin.persistConfig();
+            }
         }
+    }
+
+    /** 旧存档补顶：不重置矿体、箱子与浮空字，只在外圈高墙上方铺玻璃盖 */
+    public void patchRoofs() {
+        World w = world();
+        if (w == null) return;
+        for (Mine m : plugin.mines.values()) {
+            if (!worldName.equals(m.world)) continue;
+            buildMineRoof(w, m);
+        }
+        plugin.getLogger().info("矿场虚空世界已补封顶：6 档矿场顶部已用实心玻璃封闭");
     }
 
     /** 清理旧版门口残留玻璃板（箱子保留），新版门块由动态门系统按需生成 */
@@ -725,13 +774,13 @@ public class VoidWorld implements Listener {
         return out;
     }
 
-    /** 玩家是否在某档矿场内（按 XZ 与地面高度判断，覆盖站在矿体顶部的情况） */
+    /** 玩家是否在某档矿场内（按 XZ 与地面高度判断，覆盖站在矿体顶部但未出封顶的情况） */
     private boolean insideMine(Mine m, Player p) {
         if (p == null || !worldName.equals(p.getWorld().getName())) return false;
         Location l = p.getLocation();
         return l.getBlockX() >= m.minX && l.getBlockX() <= m.maxX
                 && l.getBlockZ() >= m.minZ && l.getBlockZ() <= m.maxZ
-                && l.getY() >= SURFACE_Y;
+                && l.getY() >= SURFACE_Y && l.getY() <= roofY(m) + 1;
     }
 
     /** 门口内侧的离开按钮位置（入口往里一格，紧邻边界，玩家进门即可看到并点击） */
@@ -1003,7 +1052,10 @@ public class VoidWorld implements Listener {
         Player p = e.getPlayer();
         boolean inVoid = worldName.equals(p.getWorld().getName());
         Mine at = inVoid ? plugin.mineAt(p.getLocation()) : null;
-        boolean inMine = at != null;
+        // 站在矿体顶部（高于 maxY、但在封顶之下）仍视为在矿场内，避免刚爬上去就被当成离场清空背包
+        Integer lockedBefore = lockedMine.get(p.getUniqueId());
+        Mine lockBefore = lockedBefore != null ? plugin.mines.get(lockedBefore) : null;
+        boolean inMine = at != null || (inVoid && lockBefore != null && insideMine(lockBefore, p));
         Boolean was = lastInMine.get(p.getUniqueId());
         long now = System.currentTimeMillis();
 
