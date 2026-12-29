@@ -2,6 +2,7 @@ package me.limesugar.randommine;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.FishHook;
@@ -9,7 +10,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerFishEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
@@ -97,28 +100,27 @@ public class MineFishing implements Listener {
         long now = System.currentTimeMillis();
         PlayerFishEvent.State state = e.getState();
 
+        // 抛竿（FISHING）统一走去重计时，不依赖浮漂是否仍然有效
         if (state == PlayerFishEvent.State.FISHING) {
-            FishHook hook = e.getHook();
-            if (hook == null || !hook.isValid()) return;
-            // 刚领完奖的极短窗口防原版残留事件；不限制高等级钓竿快速连钓
-            if (now - granted.getOrDefault(id, 0L) < 400L) return;
-            if (pending.containsKey(id)) return;
-            pending.put(id, now);
-            // 钓竿专属升级：等级越高咬钩越快（Lv.0 1.2~2.4 秒 → Lv.6 0.4~0.8 秒）
-            int lv = plugin.shop.rodLevel(heldRod(p));
-            int minTicks = MineShop.rodMinTicks(lv), maxTicks = MineShop.rodMaxTicks(lv);
-            long delay = minTicks + rnd.nextInt(Math.max(1, maxTicks - minTicks + 1));
-            Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                Long start = pending.remove(id);
-                if (start == null) return;
-                if (!p.isOnline() || !plugin.voidWorld.worldName.equals(p.getWorld().getName())) return;
+            if (isNearPond(p)) {
                 ItemStack rod = heldRod(p);
-                if (rod == null) return;
-                if (hook == null || !hook.isValid()) return;
-                granted.put(id, System.currentTimeMillis());
-                hook.remove();
-                giveCatch(p, plugin.shop.rodLevel(rod));
-            }, delay);
+                if (rod != null) scheduleCatch(p, rod);
+            }
+            return;
+        }
+
+        // 咬钩（BITE / LURED）：立即兑现，兼容 Java 原版流程
+        if (state == PlayerFishEvent.State.BITE || state == PlayerFishEvent.State.LURED) {
+            if (isNearPond(p) && now - granted.getOrDefault(id, 0L) >= 400L) {
+                ItemStack rod = heldRod(p);
+                if (rod != null) {
+                    pending.remove(id);
+                    granted.put(id, now);
+                    FishHook hook = e.getHook();
+                    if (hook != null && hook.isValid()) hook.remove();
+                    giveCatch(p, plugin.shop.rodLevel(rod));
+                }
+            }
             return;
         }
 
@@ -129,12 +131,16 @@ public class MineFishing implements Listener {
                 return;
             }
             // 原版先咬钩（例如基岩端）：替换成矿场渔获
-            if (pending.remove(id) != null) {
+            Long start = pending.remove(id);
+            ItemStack rod = heldRod(p);
+            if ((start != null || isNearPond(p)) && rod != null) {
                 granted.put(id, now);
                 Entity caught = e.getCaught();
                 if (caught != null) caught.remove();
+                FishHook hook = e.getHook();
+                if (hook != null && hook.isValid()) hook.remove();
                 e.setCancelled(true);
-                giveCatch(p, plugin.shop.rodLevel(heldRod(p)));
+                giveCatch(p, plugin.shop.rodLevel(rod));
             }
             return;
         }
@@ -143,8 +149,63 @@ public class MineFishing implements Listener {
                 || state == PlayerFishEvent.State.FAILED_ATTEMPT
                 || state == PlayerFishEvent.State.IN_GROUND
                 || state == PlayerFishEvent.State.CAUGHT_ENTITY) {
-            pending.remove(id);
+            // 基岩端常见「点一下抛竿、再点一下收竿」或长按连发：收竿时立即兑现，避免 pending 被清掉钓不到
+            Long start = pending.remove(id);
+            if (start != null && now - granted.getOrDefault(id, 0L) >= 400L && isNearPond(p)) {
+                ItemStack rod = heldRod(p);
+                if (rod != null) {
+                    granted.put(id, now);
+                    FishHook hook = e.getHook();
+                    if (hook != null && hook.isValid()) hook.remove();
+                    if (state == PlayerFishEvent.State.CAUGHT_ENTITY) {
+                        Entity caught = e.getCaught();
+                        if (caught != null) caught.remove();
+                        e.setCancelled(true);
+                    }
+                    giveCatch(p, plugin.shop.rodLevel(rod));
+                }
+            }
         }
+    }
+
+    /** 兜底：Geyser/基岩端有时只触发 use item 而不触发 FishHook 状态 */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onUseRod(PlayerInteractEvent e) {
+        if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Player p = e.getPlayer();
+        if (!plugin.voidWorld.enabled) return;
+        if (!isNearPond(p)) return;
+        ItemStack rod = heldRod(p);
+        if (rod != null) scheduleCatch(p, rod);
+    }
+
+    /** 池沿附近（池塘 3..7,64,-7..-3，中心 5,65,-5） */
+    private boolean isNearPond(Player p) {
+        Location l = p.getLocation();
+        if (l.getWorld() == null || !plugin.voidWorld.worldName.equals(l.getWorld().getName())) return false;
+        return Math.abs(l.getX() - 5.0) <= 8.0 && Math.abs(l.getZ() + 5.0) <= 8.0;
+    }
+
+    /** 安排一次发奖（CAST / FISHING / 右键兜底共用 pending 去重，不依赖浮漂有效性） */
+    private void scheduleCatch(Player p, ItemStack rod) {
+        UUID id = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        if (now - granted.getOrDefault(id, 0L) < 400L) return;
+        if (pending.containsKey(id)) return;
+        pending.put(id, now);
+        // 钓竿专属升级：等级越高咬钩越快（Lv.0 1.2~2.4 秒 → Lv.6 0.4~0.8 秒）
+        int lv = plugin.shop.rodLevel(rod);
+        int minTicks = MineShop.rodMinTicks(lv), maxTicks = MineShop.rodMaxTicks(lv);
+        long delay = minTicks + rnd.nextInt(Math.max(1, maxTicks - minTicks + 1));
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            Long start = pending.remove(id);
+            if (start == null) return;
+            if (!p.isOnline() || !plugin.voidWorld.worldName.equals(p.getWorld().getName())) return;
+            ItemStack held = heldRod(p);
+            if (held == null) return;
+            granted.put(id, System.currentTimeMillis());
+            giveCatch(p, plugin.shop.rodLevel(held));
+        }, delay);
     }
 
     /** 主手优先取钓竿，兼容副手与基岩端 */
