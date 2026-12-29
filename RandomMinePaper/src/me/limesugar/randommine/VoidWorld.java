@@ -188,16 +188,7 @@ public class VoidWorld implements Listener {
                 }
             }
         }
-        // 平台外缘护栏（留 6 条草路通道口），照明柱
-        for (int x = -R_OUT; x <= R_OUT; x++) {
-            for (int z = -R_OUT; z <= R_OUT; z++) {
-                int r2 = x * x + z * z;
-                if (r2 >= (R_OUT - 1) * (R_OUT - 1) && r2 <= R_OUT * R_OUT) {
-                    if (nearAnyBridge(x, z, 3)) continue;
-                    w.getBlockAt(x, WALK_Y, z).setType(GATE_BLOCK, false);
-                }
-            }
-        }
+        // 平台外缘护栏与草路护栏统一由 fillFenceGaps 按「可走区域闭合边界」生成，杜绝任何缺口/掉虚空
         for (int i = 0; i < 6; i++) {
             double ang = Math.toRadians(60.0 * i + 30);
             int lx = (int) Math.round(Math.cos(ang) * (R_OUT - 2));
@@ -218,6 +209,8 @@ public class VoidWorld implements Listener {
             Mine m = plugin.mines.get(id);
             buildMineBorder(w, m);
         }
+        // 2.1 按中心平台 + 6 条草路的闭合外沿，一次性补齐整块玻璃护栏与脚下草方块
+        fillFenceGaps(w);
         // 2.5 每档矿场最底下一层（y=64）铺石砖地板，禁止挖掘，防止挖穿掉进虚空
         for (Mine m : plugin.mines.values()) {
             if (!worldName.equals(m.world)) continue;
@@ -450,7 +443,6 @@ public class VoidWorld implements Listener {
         int tx = gateX - inX;
         int tz = gateZ - inZ;
         paintGrass(w, sx, sz, tx, tz);
-        fenceGrassRoad(w, sx, sz, tx, tz);
         buildMineRoof(w, m);
     }
 
@@ -480,24 +472,169 @@ public class VoidWorld implements Listener {
         return false;
     }
 
-    /** 草路两侧加玻璃板 + 海晶灯护栏（末端 2 格留空，不挡矿场入口商店） */
-    private void fenceGrassRoad(World w, int x0, int z0, int x1, int z1) {
-        int steps = Math.max(1, Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0)));
-        boolean alongX = Math.abs(x1 - x0) >= Math.abs(z1 - z0);
-        for (int i = 0; i <= steps - 2; i++) {
-            int cx = x0 + (x1 - x0) * i / steps;
-            int cz = z0 + (z1 - z0) * i / steps;
-            for (int s : new int[]{-2, 2}) {
-                int fx = alongX ? cx : cx + s;
-                int fz = alongX ? cz + s : cz;
-                // 不占用中心金块按钮与工具商店所在位置
-                if (Math.abs(fx) <= 4 && Math.abs(fz) <= 4) continue;
-                Material mat = (i % 4 == 0) ? Material.SEA_LANTERN : GATE_BLOCK;
-                for (int y = WALK_Y; y <= WALK_Y + 1; y++) {
-                    w.getBlockAt(fx, y, fz).setType(mat, false);
+    /**
+     * 按「中心圆盘 + 6 条草路」的可走区域闭合边界补齐整块玻璃护栏与脚下草方块。
+     * 可走格子的四邻域一旦落到区域外，该外侧格就补 2 格高实心玻璃，
+     * 因此中心桥口、斜向草路的阶梯拐角、矿场入口外沿都不会再留下空缺或掉虚空三角洞。
+     * 只补空气格，不覆盖已有商店、按钮、箱子、矿体、灯具与高墙。
+     */
+    public int fillFenceGaps(World w) {
+        if (w == null) return 0;
+        Set<Long> walk = new HashSet<>();
+        for (int x = -R_OUT; x <= R_OUT; x++) {
+            for (int z = -R_OUT; z <= R_OUT; z++) {
+                if (x * x + z * z <= R_OUT * R_OUT) walk.add(key(x, z));
+            }
+        }
+        for (int id = 1; id <= RandomMinePaper.MINES; id++) {
+            Mine m = plugin.mines.get(id);
+            if (m == null || !worldName.equals(m.world)) continue;
+            int[] g = gateOf(m);
+            double a = Math.atan2(g[1], g[0]);
+            int sx = (int) Math.round(Math.cos(a) * (R_OUT - 1));
+            int sz = (int) Math.round(Math.sin(a) * (R_OUT - 1));
+            int tx = g[0] - g[2], tz = g[1] - g[3];
+            boolean alongX = Math.abs(tx - sx) >= Math.abs(tz - sz);
+            // 4 倍细分插值，保证斜向草路连续不跳格；终点只取横向 3 格，不侵入矿体
+            int steps = Math.max(1, Math.max(Math.abs(tx - sx), Math.abs(tz - sz))) * 4;
+            for (int i = 0; i <= steps; i++) {
+                int cx = sx + (tx - sx) * i / steps;
+                int cz = sz + (tz - sz) * i / steps;
+                if (i == steps) {
+                    for (int s = -1; s <= 1; s++) {
+                        walk.add(key(alongX ? cx : cx + s, alongX ? cz + s : cz));
+                    }
+                } else {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        for (int dz = -1; dz <= 1; dz++) walk.add(key(cx + dx, cz + dz));
+                    }
                 }
             }
         }
+        int changed = 0;
+        // 可走格脚下补草，消除斜路锯齿造成的虚空三角洞
+        for (Long k : walk) {
+            int x = (int) (k >> 32), z = (int) (long) k;
+            Block foot = w.getBlockAt(x, SURFACE_Y, z);
+            if (foot.getType().isAir()) { foot.setType(Material.GRASS_BLOCK, false); changed++; }
+        }
+        // 闭合外沿补 2 格高整块玻璃
+        Set<Long> edge = new HashSet<>();
+        for (Long k : walk) {
+            int x = (int) (k >> 32), z = (int) (long) k;
+            if (!walk.contains(key(x + 1, z))) edge.add(key(x + 1, z));
+            if (!walk.contains(key(x - 1, z))) edge.add(key(x - 1, z));
+            if (!walk.contains(key(x, z + 1))) edge.add(key(x, z + 1));
+            if (!walk.contains(key(x, z - 1))) edge.add(key(x, z - 1));
+        }
+        for (Long k : edge) {
+            int x = (int) (k >> 32), z = (int) (long) k;
+            Block foot = w.getBlockAt(x, SURFACE_Y, z);
+            if (foot.getType().isAir()) { foot.setType(Material.GRASS_BLOCK, false); changed++; }
+            Material mat = (Math.abs(x + z) % 8 == 0) ? Material.SEA_LANTERN : GATE_BLOCK;
+            for (int y = WALK_Y; y <= WALK_Y + 1; y++) {
+                Block b = w.getBlockAt(x, y, z);
+                if (b.getType().isAir()) { b.setType(mat, false); changed++; }
+            }
+        }
+        // 矿场外圈高墙残留空气一并补齐（门口 3 格留给动态门，不覆盖）
+        for (Mine m : plugin.mines.values()) {
+            if (!worldName.equals(m.world)) continue;
+            int bx0 = m.minX - 1, bx1 = m.maxX + 1;
+            int bz0 = m.minZ - 1, bz1 = m.maxZ + 1;
+            int[] g = gateOf(m);
+            int gateX = g[0], gateZ = g[1], side = g[4];
+            int top = fenceTop(m);
+            for (int x = bx0; x <= bx1; x++) {
+                for (int z = bz0; z <= bz1; z++) {
+                    if (x != bx0 && x != bx1 && z != bz0 && z != bz1) continue;
+                    boolean gate = (side == 0) ? (x == bx0 && Math.abs(z - gateZ) <= 1)
+                            : (side == 1) ? (x == bx1 && Math.abs(z - gateZ) <= 1)
+                            : (side == 2) ? (z == bz0 && Math.abs(x - gateX) <= 1)
+                            : (z == bz1 && Math.abs(x - gateX) <= 1);
+                    if (gate) continue;
+                    boolean corner = (x == bx0 || x == bx1) && (z == bz0 || z == bz1);
+                    Material mat = (corner || (x + z) % 6 == 0) ? Material.SEA_LANTERN : GATE_BLOCK;
+                    for (int y = WALK_Y; y <= top; y++) {
+                        Block b = w.getBlockAt(x, y, z);
+                        if (b.getType().isAir()) { b.setType(mat, false); changed++; }
+                    }
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static long key(int x, int z) {
+        return (((long) x) << 32) | (z & 0xffffffffL);
+    }
+
+    /** 旧存档增补：先清掉旧版断续护栏残片，再按闭合边界重建，避免新旧玻璃拼在一起仍有空缺 */
+    public void patchFenceGaps() {
+        World w = world();
+        if (w == null) return;
+        int removed = 0;
+        for (int x = -R_OUT - 2; x <= R_OUT + 2; x++) {
+            for (int z = -R_OUT - 2; z <= R_OUT + 2; z++) {
+                for (int y = WALK_Y; y <= WALK_Y + 1; y++) {
+                    Block b = w.getBlockAt(x, y, z);
+                    Material t = b.getType();
+                    if (t == GATE_BLOCK || t == Material.GLASS_PANE || t == Material.SEA_LANTERN) {
+                        b.setType(Material.AIR, false);
+                        removed++;
+                    }
+                }
+            }
+        }
+        for (Mine m : plugin.mines.values()) {
+            if (!worldName.equals(m.world)) continue;
+            int[] g = gateOf(m);
+            double a = Math.atan2(g[1], g[0]);
+            int sx = (int) Math.round(Math.cos(a) * (R_OUT - 1));
+            int sz = (int) Math.round(Math.sin(a) * (R_OUT - 1));
+            int tx = g[0] - g[2], tz = g[1] - g[3];
+            boolean alongX = Math.abs(tx - sx) >= Math.abs(tz - sz);
+            int steps = Math.max(1, Math.max(Math.abs(tx - sx), Math.abs(tz - sz))) * 2;
+            for (int i = 0; i <= steps; i++) {
+                int cx = sx + (tx - sx) * i / steps;
+                int cz = sz + (tz - sz) * i / steps;
+                for (int s = -3; s <= 3; s++) {
+                    int fx = alongX ? cx : cx + s;
+                    int fz = alongX ? cz + s : cz;
+                    if (onMineOuterWall(fx, fz)) continue;
+                    for (int y = WALK_Y; y <= WALK_Y + 1; y++) {
+                        Block b = w.getBlockAt(fx, y, fz);
+                        Material t = b.getType();
+                        if (t == GATE_BLOCK || t == Material.GLASS_PANE || t == Material.SEA_LANTERN) {
+                            b.setType(Material.AIR, false);
+                            removed++;
+                        }
+                    }
+                }
+            }
+        }
+        // 补回中心四角与平台外缘照明柱
+        for (int dx : new int[]{-2, 2}) {
+            for (int dz : new int[]{-2, 2}) w.getBlockAt(dx, WALK_Y, dz).setType(Material.SEA_LANTERN, false);
+        }
+        for (int i = 0; i < 6; i++) {
+            double ang = Math.toRadians(60.0 * i + 30);
+            int lx = (int) Math.round(Math.cos(ang) * (R_OUT - 2));
+            int lz = (int) Math.round(Math.sin(ang) * (R_OUT - 2));
+            w.getBlockAt(lx, WALK_Y, lz).setType(Material.SEA_LANTERN, false);
+        }
+        int added = fillFenceGaps(w);
+        plugin.getLogger().info("矿场玻璃护栏已补齐空缺：清理旧残片 " + removed + " 格，重建闭合边界 " + added + " 格");
+    }
+
+    /** 是否位于任一矿场外圈高墙线上（高墙与动态门不能被修补逻辑清理） */
+    private boolean onMineOuterWall(int x, int z) {
+        for (Mine m : plugin.mines.values()) {
+            if (!worldName.equals(m.world)) continue;
+            if (x >= m.minX - 1 && x <= m.maxX + 1 && z >= m.minZ - 1 && z <= m.maxZ + 1
+                    && (x == m.minX - 1 || x == m.maxX + 1 || z == m.minZ - 1 || z == m.maxZ + 1)) return true;
+        }
+        return false;
     }
 
     private void paintGrass(World w, int x0, int z0, int x1, int z1) {
@@ -567,6 +704,7 @@ public class VoidWorld implements Listener {
             plugin.getConfig().set("void-chest-at-barrel-v1", true);
             plugin.getConfig().set("void-gate-v2", true);
             plugin.getConfig().set("void-glass-block-v1", true);
+            plugin.getConfig().set("void-fence-gaps-v1", true);
             plugin.persistConfig();
             if (fixedY) {
                 for (Mine m : plugin.mines.values()) plugin.queueReset(m, false, "修正矿场向上生成");
@@ -615,6 +753,14 @@ public class VoidWorld implements Listener {
                 plugin.getConfig().set("void-glass-block-v1", true);
                 plugin.persistConfig();
             }
+            if (!plugin.getConfig().getBoolean("void-fence-gaps-v1", false)) {
+                // 旧存档：按闭合边界补齐中心平台/草路的玻璃护栏空缺与草路脚下空洞
+                patchFenceGaps();
+                plugin.getConfig().set("void-fence-gaps-v1", true);
+                plugin.persistConfig();
+            }
+            // 旧存档补放中心工具升级台（幂等，不覆盖已有商店与箱子）
+            plugin.shop.placeShops(w);
         }
     }
 

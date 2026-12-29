@@ -11,6 +11,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.Chest;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -36,8 +37,14 @@ public class MineShop implements Listener {
     public static final Material SCORE_BLOCK = Material.LECTERN;
     public static final Material BUILD_BLOCK = Material.BARREL;
     public static final Material TOOL_BLOCK = Material.SMITHING_TABLE;
+    public static final Material UPGRADE_BLOCK = Material.ANVIL;   // 中心工具升级铁砧
     public static final Material BOT_CHEST = Material.CHEST; // 每档矿场内机器人产出箱
     public static final Location CENTER_TOOL_SHOP = new Location(null, 3, VoidWorld.WALK_Y, 0); // 中心返回按钮旁的工具商店
+    public static final Location CENTER_UPGRADE_BLOCK = new Location(null, -3, VoidWorld.WALK_Y, 0); // 中心工具升级台（与工具商店对称）
+    /** 工具升级等级：Lv.0 普通 → Lv.5 神话，价格与升级效果见 upgradePrice / applyUpgrade */
+    public static final int MAX_UPGRADE_LEVEL = 5;
+    private static final String[] UPGRADE_NAMES = {"普通", "精良", "稀有", "史诗", "传说", "神话"};
+    private static final double[] UPGRADE_PRICES = {0, 80, 180, 360, 700, 1200};
     public static final int[] SLOTS = {
             10,11,12,13,14,15,16, 19,20,21,22,23,24,25,
             28,29,30,31,32,33,34, 37,38,39,40,41,42,43,
@@ -82,6 +89,7 @@ public class MineShop implements Listener {
     public final RandomMinePaper plugin;
     public final NamespacedKey SHOP_KEY;
     public final NamespacedKey OUTSIDE_KEY;
+    public final NamespacedKey UPGRADE_KEY;
     public static final String SHOP_LORE = ChatColor.DARK_GRAY + "[矿场商店兑换 · 可带出]";
     public boolean enabled = true;
     /** 矿场与其他世界背包彻底隔离：进入时给外部物品打标，离开时原样保留，不误删 Gambler 等插件物品 */
@@ -97,6 +105,7 @@ public class MineShop implements Listener {
         this.plugin = plugin;
         this.SHOP_KEY = new NamespacedKey(plugin, "shop_bought");
         this.OUTSIDE_KEY = new NamespacedKey(plugin, "outside_item");
+        this.UPGRADE_KEY = new NamespacedKey(plugin, "upgrade_level");
         defaults();
     }
 
@@ -440,6 +449,9 @@ public class MineShop implements Listener {
         // 中心工具商店（CENTER_TOOL_SHOP 的 world 为 null，直接按坐标放置）
         w.getBlockAt(CENTER_TOOL_SHOP.getBlockX(), CENTER_TOOL_SHOP.getBlockY(),
                 CENTER_TOOL_SHOP.getBlockZ()).setType(TOOL_BLOCK, false);
+        // 中心工具升级台（返回按钮左侧铁砧，与工具商店对称）
+        w.getBlockAt(CENTER_UPGRADE_BLOCK.getBlockX(), CENTER_UPGRADE_BLOCK.getBlockY(),
+                CENTER_UPGRADE_BLOCK.getBlockZ()).setType(UPGRADE_BLOCK, false);
     }
 
     private boolean worldNameMatches(World w, Location l) {
@@ -466,6 +478,12 @@ public class MineShop implements Listener {
                 && loc.getBlockZ() == CENTER_TOOL_SHOP.getBlockZ()
                 && plugin.voidWorld.worldName.equals(loc.getWorld().getName())) {
             return "tool";
+        }
+        if (t == UPGRADE_BLOCK && loc.getBlockX() == CENTER_UPGRADE_BLOCK.getBlockX()
+                && loc.getBlockY() == CENTER_UPGRADE_BLOCK.getBlockY()
+                && loc.getBlockZ() == CENTER_UPGRADE_BLOCK.getBlockZ()
+                && plugin.voidWorld.worldName.equals(loc.getWorld().getName())) {
+            return "upgrade";
         }
         if (t != SCORE_BLOCK && t != BUILD_BLOCK) return null;
         for (Mine m : plugin.mines.values()) {
@@ -526,6 +544,7 @@ public class MineShop implements Listener {
         if (kind == null) return;
         e.setCancelled(true);
         if (kind.equals("tool")) { openTool(p); return; }
+        if (kind.equals("upgrade")) { openUpgrade(p); return; }
         Mine m = plugin.mineAt(b.getLocation());
         if (m == null) return;
         if (kind.equals("score")) openScore(p, m);
@@ -554,9 +573,16 @@ public class MineShop implements Listener {
             if (slot == 49) { openMenu(p); return; }
             return;
         }
+        if (h.page.equals("upgrade")) {
+            if (slot == 8) { p.closeInventory(); return; }
+            if (slot == 6) { openTool(p); return; }
+            if (slot == 22) { doUpgrade(p); openUpgrade(p); return; }
+            return;
+        }
         if (h.page.equals("tool")) {
             if (slot == 8) { openMenu(p); return; }
             if (slot == 6) { openGuide(p); return; }
+            if (slot == 5) { openUpgrade(p); return; }
             if (slot == 7) {
                 if (!plugin.isAdmin(p)) p.sendMessage(plugin.TAG + ChatColor.RED + "需要 OP 权限管理工具商店");
                 else openToolAdmin(p);
@@ -916,6 +942,9 @@ public class MineShop implements Listener {
         inv.setItem(4, item(Material.SMITHING_TABLE, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
                 ChatColor.GRAY + "首次进入矿场赠送 " + fmt(welcomePoints) + " 积分",
                 ChatColor.GRAY + "点击工具扣除积分并领取（兑换物可带出矿场）"));
+        inv.setItem(5, item(Material.ANVIL, ChatColor.GOLD + "工具升级台 · 强化手持工具",
+                ChatColor.GRAY + "矿场积分升级 Lv.1 ~ Lv.5（材质 + 附魔）",
+                ChatColor.YELLOW + "点击前往升级"));
         inv.setItem(6, item(Material.BOOK, ChatColor.AQUA + "怎么获得 · 玩法说明",
                 ChatColor.GRAY + "矿场 / 矿物 / 积分 / 物品 / 管理杖获取方式"));
         inv.setItem(7, item(Material.HOPPER, ChatColor.GOLD + "OP 管理工具商店",
@@ -963,6 +992,184 @@ public class MineShop implements Listener {
                     ChatColor.GRAY + "改积分: /rmine shop tool set"));
         }
         p.openInventory(inv);
+    }
+
+    // ==================== 中心工具升级系统（手持工具 → 矿场积分逐级升级） ====================
+
+    /** 中心工具升级台：点击铁砧打开，手持工具消耗矿场积分逐级提升材质与附魔 */
+    public void openUpgrade(Player p) {
+        Inventory inv = Bukkit.createInventory(new ShopHolder("upgrade", 0), 54,
+                ChatColor.AQUA + "✦ 中心工具升级台 · 强化手持工具");
+        border(inv);
+        inv.setItem(4, item(Material.ANVIL, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
+                ChatColor.GRAY + "手持工具点中央升级按钮，逐级提升材质与附魔",
+                ChatColor.GRAY + "最高 Lv.5 神话 · 升级工具带可带出标记"));
+        inv.setItem(6, item(Material.SMITHING_TABLE, ChatColor.AQUA + "返回工具商店",
+                ChatColor.GRAY + "用积分兑换新工具"));
+        inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
+
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        int lv = upgradeLevel(hand);
+        boolean valid = isUpgradable(hand);
+        ItemStack display = (hand == null || hand.getType().isAir())
+                ? item(Material.BARRIER, ChatColor.RED + "请手持要升级的工具",
+                    ChatColor.GRAY + "镐 / 斧 / 铲 / 剑 / 弓等有耐久的工具")
+                : hand.clone();
+        ItemMeta dm = display.getItemMeta();
+        if (dm != null) {
+            List<String> lore = dm.hasLore() ? new ArrayList<>(dm.getLore()) : new ArrayList<>();
+            lore.add(ChatColor.GOLD + "当前等级: Lv." + lv + " " + upgradeName(lv));
+            if (valid && lv < MAX_UPGRADE_LEVEL) {
+                lore.add(ChatColor.AQUA + "下一级: Lv." + (lv + 1) + " " + upgradeName(lv + 1));
+                lore.add(ChatColor.YELLOW + "升级费用: " + fmt(upgradePrice(lv + 1)) + " 矿场积分");
+            } else if (!valid) {
+                lore.add(ChatColor.RED + "该物品不可升级");
+            } else {
+                lore.add(ChatColor.GREEN + "已达最高等级");
+            }
+            dm.setLore(lore);
+            display.setItemMeta(dm);
+        }
+        inv.setItem(20, display);
+
+        if (!valid) {
+            inv.setItem(22, item(Material.BARRIER, ChatColor.RED + "请先手持工具",
+                    ChatColor.GRAY + "镐 / 斧 / 铲 / 剑 / 弓 / 锄等可升级"));
+        } else if (lv >= MAX_UPGRADE_LEVEL) {
+            inv.setItem(22, item(Material.GOLD_BLOCK, ChatColor.GREEN + "已升到满级 Lv.5 神话",
+                    ChatColor.GRAY + "无需继续升级"));
+        } else {
+            int next = lv + 1;
+            double price = upgradePrice(next);
+            inv.setItem(22, item(Material.ANVIL,
+                    ChatColor.GOLD + "点击升级 → Lv." + next + " " + upgradeName(next),
+                    ChatColor.GRAY + Mine.cnName(hand.getType()) + "  Lv." + lv + " → Lv." + next,
+                    ChatColor.YELLOW + "消耗 " + fmt(price) + " 矿场积分",
+                    (balance(p) >= price ? ChatColor.GREEN + "● 积分足够" : ChatColor.RED + "○ 积分不足"),
+                    ChatColor.AQUA + "提升材质与附魔 · 升级后可带出矿场"));
+        }
+        inv.setItem(24, item(Material.BOOK, ChatColor.AQUA + "升级说明",
+                ChatColor.GRAY + "保留原工具类型与已有附魔，逐级强化",
+                ChatColor.GRAY + "Lv.1 起升铁质，Lv.3 起钻石，Lv.5 下界合金",
+                ChatColor.GRAY + "附魔随等级提升：效率 / 锋利 / 力量 / 耐久 / 幸运"));
+        for (int i = 1; i <= MAX_UPGRADE_LEVEL; i++) {
+            inv.setItem(29 + i, item(Material.EXPERIENCE_BOTTLE,
+                    ChatColor.AQUA + "Lv." + i + " " + upgradeName(i),
+                    ChatColor.GOLD + "升到本级: " + fmt(upgradePrice(i)) + " 积分",
+                    ChatColor.GRAY + (i <= 2 ? "铁质 + 基础附魔" : i <= 4 ? "钻石质 + 强力附魔" : "下界合金质 + 满级附魔"),
+                    (lv == i ? ChatColor.GREEN + "★ 当前等级" : ChatColor.GRAY + "目标等级")));
+        }
+        p.openInventory(inv);
+    }
+
+    /** 执行手持工具升级：扣矿场积分 → 提升材质与附魔 → 打升级与可带出标记 */
+    private void doUpgrade(Player p) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (!isUpgradable(hand)) {
+            p.sendMessage(plugin.TAG + ChatColor.RED + "请手持可升级的工具（镐 / 斧 / 铲 / 剑 / 弓等）");
+            return;
+        }
+        int lv = upgradeLevel(hand);
+        if (lv >= MAX_UPGRADE_LEVEL) {
+            p.sendMessage(plugin.TAG + ChatColor.YELLOW + "这件工具已经是满级 Lv.5 神话");
+            return;
+        }
+        int next = lv + 1;
+        double price = upgradePrice(next);
+        if (!spendPoints(p, price)) return;
+
+        ItemStack out = hand.clone();
+        Material up = upgradedMaterial(out.getType(), next);
+        if (up != null) out.setType(up);
+        applyUpgradeEnchants(out, next);
+        ItemMeta meta = out.getItemMeta();
+        if (meta != null) {
+            meta.getPersistentDataContainer().set(UPGRADE_KEY, PersistentDataType.INTEGER, next);
+            meta.setDisplayName(ChatColor.AQUA + "矿场升级 · " + upgradeName(next) + " " + Mine.cnName(out.getType()));
+            List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+            lore.removeIf(s -> s != null && (s.contains("[矿场升级") || s.equals(SHOP_LORE)));
+            lore.add(ChatColor.GOLD + "[矿场升级 Lv." + next + "]");
+            meta.setLore(lore);
+            if (meta instanceof org.bukkit.inventory.meta.Damageable) {
+                ((org.bukkit.inventory.meta.Damageable) meta).setDamage(0);
+            }
+            out.setItemMeta(meta);
+        }
+        markShopItem(out); // 升级工具可带出矿场
+        p.getInventory().setItemInMainHand(out);
+        p.sendMessage(plugin.TAG + ChatColor.GREEN + "升级成功：" + Mine.cnName(out.getType())
+                + " → Lv." + next + " " + upgradeName(next)
+                + ChatColor.GRAY + "（消耗 " + fmt(price) + " 积分，可带出矿场）");
+    }
+
+    public int upgradeLevel(ItemStack it) {
+        if (it == null || it.getType().isAir()) return 0;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return 0;
+        Integer v = meta.getPersistentDataContainer().get(UPGRADE_KEY, PersistentDataType.INTEGER);
+        return v == null ? 0 : Math.max(0, Math.min(MAX_UPGRADE_LEVEL, v));
+    }
+
+    private static String upgradeName(int lv) {
+        return UPGRADE_NAMES[Math.max(0, Math.min(MAX_UPGRADE_LEVEL, lv))];
+    }
+
+    private static double upgradePrice(int lv) {
+        return UPGRADE_PRICES[Math.max(0, Math.min(MAX_UPGRADE_LEVEL, lv))];
+    }
+
+    /** 可升级工具：有耐久的工具/武器，不含护甲与方块 */
+    private boolean isUpgradable(ItemStack it) {
+        if (it == null || it.getType().isAir() || !it.getType().isItem()) return false;
+        String n = it.getType().name();
+        return n.contains("PICKAXE") || n.contains("AXE") || n.contains("SHOVEL")
+                || n.contains("SWORD") || n.contains("HOE") || n.contains("BOW")
+                || n.contains("CROSSBOW") || n.contains("TRIDENT") || n.contains("MACE")
+                || n.contains("SHEARS") || n.contains("FISHING_ROD") || n.contains("FLINT_AND_STEEL")
+                || n.contains("BRUSH") || n.contains("SPYGLASS");
+    }
+
+    /** 按等级提升工具材质（木/石/金 → 铁 → 钻石 → 下界合金），不会降级已有材质 */
+    private Material upgradedMaterial(Material t, int lv) {
+        String suffix = null;
+        for (String s : new String[]{"PICKAXE", "AXE", "SHOVEL", "SWORD", "HOE"}) {
+            if (t.name().endsWith("_" + s)) { suffix = s; break; }
+        }
+        if (suffix == null) return null;
+        String[] tiers = {"WOODEN", "STONE", "IRON", "GOLDEN", "DIAMOND", "NETHERITE"};
+        int cur = -1;
+        for (int i = 0; i < tiers.length; i++) if (t.name().startsWith(tiers[i] + "_")) { cur = i; break; }
+        if (cur < 0) return null;
+        int target = lv >= 5 ? 5 : (lv >= 3 ? 4 : (lv >= 1 ? 2 : cur));
+        if (target <= cur) return null;
+        return Material.matchMaterial(tiers[target] + "_" + suffix);
+    }
+
+    /** 按等级施加/提升附魔（保留原有附魔，不覆盖更高等级） */
+    private void applyUpgradeEnchants(ItemStack it, int lv) {
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return;
+        String n = it.getType().name();
+        int unbreaking = Math.min(3, (lv + 1) / 2);
+        if (n.contains("SWORD") || n.contains("MACE") || n.contains("TRIDENT")) {
+            meta.addEnchant(Enchantment.SHARPNESS, Math.min(5, lv), true);
+            meta.addEnchant(Enchantment.UNBREAKING, unbreaking, true);
+            if (lv >= 2) meta.addEnchant(Enchantment.LOOTING, Math.min(3, lv - 1), true);
+        } else if (n.contains("BOW") || n.contains("CROSSBOW")) {
+            meta.addEnchant(Enchantment.POWER, Math.min(5, lv), true);
+            meta.addEnchant(Enchantment.UNBREAKING, unbreaking, true);
+            if (lv >= 3) meta.addEnchant(Enchantment.INFINITY, 1, true);
+            if (lv >= 4) meta.addEnchant(Enchantment.FLAME, 1, true);
+        } else if (n.contains("PICKAXE") || n.contains("SHOVEL") || n.contains("AXE") || n.contains("HOE")) {
+            meta.addEnchant(Enchantment.EFFICIENCY, Math.min(5, lv), true);
+            meta.addEnchant(Enchantment.UNBREAKING, unbreaking, true);
+            if (n.contains("PICKAXE") || n.contains("SHOVEL")) {
+                meta.addEnchant(Enchantment.FORTUNE, Math.min(3, Math.max(1, lv - 1)), true);
+            }
+        } else {
+            meta.addEnchant(Enchantment.UNBREAKING, unbreaking, true);
+        }
+        it.setItemMeta(meta);
     }
 
     /** OP 建材管理：轻点 +16 数量，长按删除 */
@@ -1125,6 +1332,11 @@ public class MineShop implements Listener {
             else openTool((Player) s);
             return true;
         }
+        if (sub.equals("upgrade")) {
+            if (!(s instanceof Player)) { s.sendMessage("仅玩家可打开工具升级台"); return true; }
+            openUpgrade((Player) s);
+            return true;
+        }
         if (sub.equals("check")) {
             for (Mine m : plugin.mines.values()) {
                 Location pa = scorePos(m), pb = buildPos(m);
@@ -1137,7 +1349,9 @@ public class MineShop implements Listener {
             }
             s.sendMessage(plugin.TAG + ChatColor.GOLD + "中心工具商店 "
                     + CENTER_TOOL_SHOP.getBlockX() + "," + CENTER_TOOL_SHOP.getBlockY() + "," + CENTER_TOOL_SHOP.getBlockZ()
-                    + " (" + TOOL_BLOCK + ")");
+                    + " (" + TOOL_BLOCK + ") ｜ 工具升级台 "
+                    + CENTER_UPGRADE_BLOCK.getBlockX() + "," + CENTER_UPGRADE_BLOCK.getBlockY() + "," + CENTER_UPGRADE_BLOCK.getBlockZ()
+                    + " (" + UPGRADE_BLOCK + ")");
             return true;
         }
         if (sub.equals("list")) {
@@ -1163,7 +1377,7 @@ public class MineShop implements Listener {
             }
             return true;
         }
-        s.sendMessage(plugin.TAG + ChatColor.YELLOW + "/rmine shop score [矿物 积分]  |  /rmine shop build set <物品> <数量> <积分>  |  /rmine shop tool set <工具> <数量> <积分>  |  /rmine shop list");
+        s.sendMessage(plugin.TAG + ChatColor.YELLOW + "/rmine shop score [矿物 积分]  |  /rmine shop build set <物品> <数量> <积分>  |  /rmine shop tool set <工具> <数量> <积分>  |  /rmine shop upgrade  |  /rmine shop list");
         return true;
     }
 
@@ -1184,7 +1398,7 @@ public class MineShop implements Listener {
 
     public List<String> tab(String[] a) {
         List<String> out = new ArrayList<>();
-        if (a.length == 2) out.addAll(Arrays.asList("score", "build", "tool", "list", "check"));
+        if (a.length == 2) out.addAll(Arrays.asList("score", "build", "tool", "upgrade", "list", "check"));
         else if (a.length == 3 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("tool")))
             out.addAll(Arrays.asList("set", "add", "remove", "admin"));
         else if (a.length == 4 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("score") || a[1].equalsIgnoreCase("tool"))) {

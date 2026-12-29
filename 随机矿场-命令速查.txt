@@ -12,6 +12,7 @@
 /rmine check <1-6>         统计该档实际刷出的矿物数量与种类
 /rmine points              查看当前积分余额（首次进入赠送 200）
 /rmine shop tool           打开中心工具商店（积分兑换工具）
+/rmine shop upgrade        打开中心工具升级台（手持工具逐级升级 Lv.1~Lv.5）
 /rmine bot [1-6]           打开矿场机器人商店（1-8级，可升级）
 /rmine bots                查看自己放下的机器人与累计挖掘数
 /rmine help                显示全部命令
@@ -49,7 +50,7 @@
 /rmine shop tool set <工具> <数量> <积分>
                            添加或修改中心工具商店工具及积分价格
 /rmine shop tool remove <工具>     下架中心工具商店工具
-/rmine shop list           查看三座商店完整清单
-/rmine shop check          查看 6 档商店与中心工具商店坐标
+/rmine shop list           查看商店完整清单
+/rmine shop check          查看 6 档商店与中心工具商店/升级台坐标
 /rmine shop score          打开矿物换积分商店（玩家）
 /rmine shop build admin    打开兑换物品管理页（须站在矿场内）
