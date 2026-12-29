@@ -4,6 +4,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.FishHook;
 import org.bukkit.entity.Player;
@@ -14,6 +15,7 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 
@@ -37,6 +39,8 @@ public class MineFishing implements Listener {
     private final Map<UUID, Long> pending = new HashMap<>();
     /** 最近发放时间，避免原版 CAUGHT_FISH 与自定义奖励重复 */
     private final Map<UUID, Long> granted = new HashMap<>();
+    /** 耐久耗尽提示节流 */
+    private final Map<UUID, Long> wornHint = new HashMap<>();
 
     /** 分层渔获表：普通鱼获 / 水产宝藏 / 稀有珍品（钓竿等级只放大后两层权重） */
     private static final Material[] COMMON = {
@@ -192,6 +196,7 @@ public class MineFishing implements Listener {
         long now = System.currentTimeMillis();
         if (now - granted.getOrDefault(id, 0L) < 400L) return;
         if (pending.containsKey(id)) return;
+        if (isWornOut(p, rod)) return;
         pending.put(id, now);
         // 钓竿专属升级：等级越高咬钩越快（Lv.0 1.2~2.4 秒 → Lv.6 0.4~0.8 秒）
         int lv = plugin.shop.rodLevel(rod);
@@ -214,6 +219,60 @@ public class MineFishing implements Listener {
         if (rod != null && rod.getType() == Material.FISHING_ROD) return rod;
         rod = p.getInventory().getItemInOffHand();
         return (rod != null && rod.getType() == Material.FISHING_ROD) ? rod : null;
+    }
+
+    /** 升级钓竿耐久锁死在最后一格时禁止再钓，提示回铁砧修复 */
+    private boolean isWornOut(Player p, ItemStack rod) {
+        if (plugin.shop.rodLevel(rod) <= 0) return false;
+        ItemMeta meta = rod.getItemMeta();
+        if (!(meta instanceof Damageable)) return false;
+        int max = rod.getType().getMaxDurability();
+        if (((Damageable) meta).getDamage() < max - 1) return false;
+        UUID id = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        if (now - wornHint.getOrDefault(id, 0L) >= 3000L) {
+            wornHint.put(id, now);
+            p.sendMessage(plugin.TAG + ChatColor.RED + "钓竿耐久已耗尽！手持钓竿点中心「铁砧」花 "
+                    + MineShop.ROD_REPAIR_PRICE + " 积分修复，或继续升级");
+        }
+        return true;
+    }
+
+    /** 每竿消耗 1 点耐久（遵循耐久附魔减免）；普通钓竿耗尽损坏，升级钓竿锁定末格可修复 */
+    private void damageHeldRod(Player p) {
+        ItemStack main = p.getInventory().getItemInMainHand();
+        boolean off = main == null || main.getType() != Material.FISHING_ROD;
+        ItemStack rod = off ? p.getInventory().getItemInOffHand() : main;
+        if (rod == null || rod.getType() != Material.FISHING_ROD) return;
+        ItemMeta meta = rod.getItemMeta();
+        if (!(meta instanceof Damageable)) return;
+        int unbreaking = meta.getEnchantLevel(Enchantment.UNBREAKING);
+        if (unbreaking > 0 && rnd.nextInt(unbreaking + 1) > 0) return;
+        Damageable d = (Damageable) meta;
+        int max = rod.getType().getMaxDurability();
+        int next = d.getDamage() + 1;
+        if (next >= max) {
+            if (plugin.shop.rodLevel(rod) > 0) {
+                d.setDamage(max - 1);
+                rod.setItemMeta(meta);
+                setHeldRod(p, off, rod);
+                wornHint.put(p.getUniqueId(), 0L);
+                p.sendMessage(plugin.TAG + ChatColor.RED + "钓竿耐久耗尽！手持钓竿点中心「铁砧」花 "
+                        + MineShop.ROD_REPAIR_PRICE + " 积分修复，或继续升级");
+            } else {
+                setHeldRod(p, off, null);
+                p.sendMessage(plugin.TAG + ChatColor.RED + "钓竿耐久耗尽已损坏！可到中心工具商店重新兑换");
+            }
+            return;
+        }
+        d.setDamage(next);
+        rod.setItemMeta(meta);
+        setHeldRod(p, off, rod);
+    }
+
+    private void setHeldRod(Player p, boolean off, ItemStack rod) {
+        if (off) p.getInventory().setItemInOffHand(rod);
+        else p.getInventory().setItemInMainHand(rod);
     }
 
     /** 兼容旧调用：未升级钓竿 */
@@ -255,8 +314,10 @@ public class MineFishing implements Listener {
         return plugin.shop.markShopItem(it);
     }
 
-    /** 按钓竿等级发放 1~6 件渔获，Lv.6 每竿必出一件稀有珍品 */
+    /** 按钓竿等级发放 1~6 件渔获，Lv.6 每竿必出一件稀有珍品，并消耗 1 点钓竿耐久 */
     private void giveCatch(Player p, int rodLevel) {
+        ItemStack held = heldRod(p);
+        if (held != null && isWornOut(p, held)) return;
         int[] range = MineShop.rodCountRange(rodLevel);
         int count = range[0] + rnd.nextInt(Math.max(1, range[1] - range[0] + 1));
         String lastName = "";
@@ -276,5 +337,6 @@ public class MineFishing implements Listener {
                 + ChatColor.GRAY + "（池塘旁收购桶或矿场讲台可卖出）"
                 + (rodLevel > 0 ? ChatColor.GOLD + " · Lv." + rodLevel + " " + MineShop.rodName(rodLevel) + "钓竿" : "")
                 + (forcedRare ? ChatColor.LIGHT_PURPLE + " · 必出珍品！" : ""));
+        damageHeldRod(p);
     }
 }
