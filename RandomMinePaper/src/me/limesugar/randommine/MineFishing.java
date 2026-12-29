@@ -100,8 +100,8 @@ public class MineFishing implements Listener {
         if (state == PlayerFishEvent.State.FISHING) {
             FishHook hook = e.getHook();
             if (hook == null || !hook.isValid()) return;
-            // 旧奖励去重窗口内不重复发奖
-            if (now - granted.getOrDefault(id, 0L) < 2500L) return;
+            // 刚领完奖的极短窗口防原版残留事件；不限制高等级钓竿快速连钓
+            if (now - granted.getOrDefault(id, 0L) < 400L) return;
             if (pending.containsKey(id)) return;
             pending.put(id, now);
             // 钓竿专属升级：等级越高咬钩越快（Lv.0 1.2~2.4 秒 → Lv.6 0.4~0.8 秒）
