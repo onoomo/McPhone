@@ -52,6 +52,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
     public VoidWorld voidWorld = new VoidWorld(this);
     public MineBot bots = new MineBot(this);
     public IsolationShield shield = new IsolationShield(this);
+    public MineFishing fishing = new MineFishing(this);
 
     private final Deque<ResetJob> queue = new ArrayDeque<>();
     private final Set<Integer> pending = new HashSet<>();
@@ -82,6 +83,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         Bukkit.getPluginManager().registerEvents(voidWorld, this);
         Bukkit.getPluginManager().registerEvents(bots, this);
         Bukkit.getPluginManager().registerEvents(shield, this);
+        Bukkit.getPluginManager().registerEvents(fishing, this);
 
         tickTask = Bukkit.getScheduler().runTaskTimer(this, this::tick, 20L, 20L);
         batchTask = Bukkit.getScheduler().runTaskTimer(this, this::batch, 1L, 1L);
@@ -198,6 +200,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         y.set("void-roof-v1", getConfig().getBoolean("void-roof-v1", false));
         y.set("void-glass-block-v1", getConfig().getBoolean("void-glass-block-v1", false));
         y.set("void-fence-gaps-v1", getConfig().getBoolean("void-fence-gaps-v1", false));
+        y.set("void-pond-v1", getConfig().getBoolean("void-pond-v1", false));
         ConfigurationSection sh = y.createSection("shop");
         shop.save(sh);
         ConfigurationSection bt = y.createSection("bots");
@@ -1364,6 +1367,12 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         if (shop.kindAt(b.getLocation()) != null) {
             e.setCancelled(true);
             p.sendMessage(TAG + ChatColor.RED + "这是矿场商店方块，不能破坏");
+            return;
+        }
+        // 中心钓鱼池塘（池沿、水、池底、收购桶）受保护，不能挖
+        if (voidWorld.isPondBlock(b)) {
+            e.setCancelled(true);
+            p.sendMessage(TAG + ChatColor.RED + "这是中心钓鱼池塘，不能破坏");
             return;
         }
         if (isAdmin(p)) return;

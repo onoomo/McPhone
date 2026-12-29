@@ -50,6 +50,7 @@ public class VoidWorld implements Listener {
     public static final int FALL_Y = 40;         // 低于此高度自动救回中心环
     public static final Location EXIT_BLOCK = new Location(null, 0, SURFACE_Y, 8); // 旧版出口箱子位置（重建时清理）
     public static final Location EXIT_BUTTON = new Location(null, 0, WALK_Y, 0);   // 中心返回主世界按钮
+    public static final int POND_X0 = 3, POND_X1 = 7, POND_Z0 = -7, POND_Z1 = -3;  // 中心钓鱼池塘（5×5 池沿 + 3×3 水）
 
     public final RandomMinePaper plugin;
     public String worldName = DEFAULT_NAME;
@@ -250,10 +251,37 @@ public class VoidWorld implements Listener {
         // 6 档矿场内部入口两侧的两座商店（讲台 / 木桶）与木桶前一格机器人产出箱
         plugin.shop.relocateBotChests(w);
         plugin.shop.placeShops(w);
+        // 中心钓鱼池塘（石砖池沿 + 3×3 静水 + 沙子池底）
+        buildPond(w);
         // 6 条草路中间放纯浮空字倒计时
         buildTimerSigns();
         updateTimerSigns();
         plugin.getLogger().info("虚空世界结构已生成：中心返回按钮 + 草方块平台 + 6 条草路浮空字倒计时 + 6 档向上矿体边界 + 矿场内商店与木桶前产出箱");
+    }
+
+    /** 中心钓鱼池塘：5×5 石砖池沿 + 3×3 静水 + 沙子池底，池旁渔获收购桶由 MineShop.placeShops 放置 */
+    public void buildPond(World w) {
+        if (w == null) return;
+        for (int x = POND_X0; x <= POND_X1; x++) {
+            for (int z = POND_Z0; z <= POND_Z1; z++) {
+                boolean rim = (x == POND_X0 || x == POND_X1 || z == POND_Z0 || z == POND_Z1);
+                w.getBlockAt(x, SURFACE_Y, z).setType(rim ? Material.STONE_BRICKS : Material.WATER, false);
+                if (!rim) w.getBlockAt(x, SURFACE_Y - 1, z).setType(Material.SAND, false);
+                w.getBlockAt(x, WALK_Y, z).setType(Material.AIR, false);
+            }
+        }
+        w.getBlockAt(POND_X1, WALK_Y, POND_Z0).setType(Material.SEA_LANTERN, false);
+    }
+
+    /** 池塘结构（池沿、水、池底、海晶灯与渔获收购桶）受保护，任何人都不能拆 */
+    public boolean isPondBlock(Block b) {
+        if (b == null || !worldName.equals(b.getWorld().getName())) return false;
+        if (b.getX() == MineShop.CENTER_FISH_SHOP.getBlockX()
+                && b.getY() == MineShop.CENTER_FISH_SHOP.getBlockY()
+                && b.getZ() == MineShop.CENTER_FISH_SHOP.getBlockZ()) return true;
+        if (b.getY() != SURFACE_Y - 1 && b.getY() != SURFACE_Y && b.getY() != WALK_Y) return false;
+        int x = b.getX(), z = b.getZ();
+        return x >= POND_X0 && x <= POND_X1 && z >= POND_Z0 && z <= POND_Z1;
     }
 
     /** 1-6 条草路中间浮空倒计时的位置 */
@@ -705,6 +733,7 @@ public class VoidWorld implements Listener {
             plugin.getConfig().set("void-gate-v2", true);
             plugin.getConfig().set("void-glass-block-v1", true);
             plugin.getConfig().set("void-fence-gaps-v1", true);
+            plugin.getConfig().set("void-pond-v1", true);
             plugin.persistConfig();
             if (fixedY) {
                 for (Mine m : plugin.mines.values()) plugin.queueReset(m, false, "修正矿场向上生成");
@@ -759,8 +788,16 @@ public class VoidWorld implements Listener {
                 plugin.getConfig().set("void-fence-gaps-v1", true);
                 plugin.persistConfig();
             }
-            // 旧存档补放中心工具升级台（幂等，不覆盖已有商店与箱子）
+            // 旧存档补放中心工具升级台与渔获收购桶（幂等，不覆盖已有商店与箱子）
             plugin.shop.placeShops(w);
+            if (!plugin.getConfig().getBoolean("void-pond-v1", false)) {
+                // 旧存档：增补中心钓鱼池塘与工具商店钓竿
+                buildPond(w);
+                plugin.shop.ensureFishingRod();
+                plugin.getLogger().info("矿场中心钓鱼池塘已建成：手持钓竿抛竿钓鱼，池塘旁炼药锅卖渔获");
+                plugin.getConfig().set("void-pond-v1", true);
+                plugin.persistConfig();
+            }
         }
     }
 
