@@ -18,6 +18,8 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,6 +43,8 @@ public class MineFishing implements Listener {
     private final Map<UUID, Long> granted = new HashMap<>();
     /** 耐久耗尽提示节流 */
     private final Map<UUID, Long> wornHint = new HashMap<>();
+    /** 玩家当前是否处于池塘增益中（用于进出提示） */
+    private final Map<UUID, Boolean> pondBuffActive = new HashMap<>();
 
     /** 分层渔获表：普通鱼获 / 水产宝藏 / 稀有珍品（钓竿等级只放大后两层权重） */
     private static final Material[] COMMON = {
@@ -89,6 +93,38 @@ public class MineFishing implements Listener {
 
     public MineFishing(RandomMinePaper plugin) {
         this.plugin = plugin;
+    }
+
+    /** 插件启用后启动：每 0.5 秒为池塘内玩家刷新水下呼吸与满血（覆盖静止/游泳/泡水玩家） */
+    public void start() {
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (!plugin.voidWorld.enabled) return;
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                Location l = p.getLocation();
+                if (l.getWorld() == null || !plugin.voidWorld.worldName.equals(l.getWorld().getName())) {
+                    pondBuffActive.remove(p.getUniqueId());
+                    continue;
+                }
+                boolean inPond = VoidWorld.inPondXZ(l.getBlockX(), l.getBlockZ());
+                if (inPond) {
+                    applyPondBuff(p);
+                } else {
+                    pondBuffActive.remove(p.getUniqueId());
+                }
+            }
+        }, 10L, 10L);
+    }
+
+    /** 池塘自动增益：水下呼吸无限氧气 + 生命回满 */
+    private void applyPondBuff(Player p) {
+        // 10 秒时长、每 0.5 秒续一次：人在池内永不缺氧，离开后效果很快自然结束
+        p.addPotionEffect(new PotionEffect(PotionEffectType.WATER_BREATHING, 200, 0, false, false, true));
+        p.setRemainingAir(p.getMaximumAir());
+        if (p.getHealth() < p.getMaxHealth()) p.setHealth(p.getMaxHealth());
+        if (!Boolean.TRUE.equals(pondBuffActive.put(p.getUniqueId(), true))) {
+            p.sendMessage(plugin.TAG + ChatColor.AQUA + "池塘祝福：水下呼吸自动补氧，生命已回满"
+                    + ChatColor.GRAY + "（可自由潜泳，钓鱼照常出货）");
+        }
     }
 
     public static String cn(Material m) {

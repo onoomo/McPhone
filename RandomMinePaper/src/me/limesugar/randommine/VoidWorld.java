@@ -55,7 +55,9 @@ public class VoidWorld implements Listener {
     public static final int FALL_Y = 40;         // 低于此高度自动救回中心环
     public static final Location EXIT_BLOCK = new Location(null, 0, SURFACE_Y, 8); // 旧版出口箱子位置（重建时清理）
     public static final Location EXIT_BUTTON = new Location(null, 0, WALK_Y, 0);   // 中心返回主世界按钮
-    public static final int POND_X0 = 3, POND_X1 = 7, POND_Z0 = -7, POND_Z1 = -3;  // 中心钓鱼池塘（5×5 池沿 + 3×3 水）
+    public static final int POND_X0 = 2, POND_X1 = 8, POND_Z0 = -8, POND_Z1 = -2;  // 中心钓鱼池塘（7×7 池沿 + 5×5 水，可下水游泳）
+    public static final int POND_WATER_Y0 = SURFACE_Y - 2; // 池水底格 y=62（水深 3 格：62..64）
+    public static final int POND_FLOOR_Y = SURFACE_Y - 3;  // 池底沙 y=61，玩家站 y=62
 
     public final RandomMinePaper plugin;
     public String worldName = DEFAULT_NAME;
@@ -263,7 +265,7 @@ public class VoidWorld implements Listener {
         // 6 档矿场内部入口两侧的两座商店（讲台 / 木桶）与木桶前一格机器人产出箱
         plugin.shop.relocateBotChests(w);
         plugin.shop.placeShops(w);
-        // 中心钓鱼池塘（石砖池沿 + 3×3 静水 + 沙子池底）
+        // 中心钓鱼池塘（石砖池沿 + 5×5 三格深静水 + 沙子池底，可下水游泳）
         buildPond(w);
         // 6 条草路中间放纯浮空字倒计时
         buildTimerSigns();
@@ -271,18 +273,40 @@ public class VoidWorld implements Listener {
         plugin.getLogger().info("虚空世界结构已生成：中心返回按钮 + 草方块平台 + 6 条草路浮空字倒计时 + 6 档向上矿体边界 + 矿场内商店与木桶前产出箱");
     }
 
-    /** 中心钓鱼池塘：5×5 石砖池沿 + 3×3 静水 + 沙子池底，池旁渔获收购桶由 MineShop.placeShops 放置 */
+    /** 中心钓鱼池塘：7×7 石砖池沿 + 5×5 三格深静水 + 沙子池底，玩家可下水游泳 */
     public void buildPond(World w) {
         if (w == null) return;
         for (int x = POND_X0; x <= POND_X1; x++) {
             for (int z = POND_Z0; z <= POND_Z1; z++) {
                 boolean rim = (x == POND_X0 || x == POND_X1 || z == POND_Z0 || z == POND_Z1);
                 w.getBlockAt(x, SURFACE_Y, z).setType(rim ? Material.STONE_BRICKS : Material.WATER, false);
-                if (!rim) w.getBlockAt(x, SURFACE_Y - 1, z).setType(Material.SAND, false);
+                w.getBlockAt(x, POND_FLOOR_Y, z).setType(rim ? Material.STONE_BRICKS : Material.SAND, false);
+                for (int y = POND_WATER_Y0; y < SURFACE_Y; y++) {
+                    w.getBlockAt(x, y, z).setType(rim ? Material.STONE_BRICKS : Material.WATER, false);
+                }
                 w.getBlockAt(x, WALK_Y, z).setType(Material.AIR, false);
             }
         }
         w.getBlockAt(POND_X1, WALK_Y, POND_Z0).setType(Material.SEA_LANTERN, false);
+    }
+
+    /** 旧存档增量升级：扩大池塘并挖深到 3 格，不重置矿体、箱子与积分 */
+    public void patchPondV2(World w) {
+        if (w == null) return;
+        for (int x = POND_X0; x <= POND_X1; x++) {
+            for (int z = POND_Z0; z <= POND_Z1; z++) {
+                for (int y = POND_FLOOR_Y - 1; y <= WALK_Y; y++) {
+                    w.getBlockAt(x, y, z).setType(Material.AIR, false);
+                }
+            }
+        }
+        buildPond(w);
+        plugin.getLogger().info("中心钓鱼池塘已扩大加深：5×5 三格深水池，可下水游泳（自动水下呼吸 + 回满血）");
+    }
+
+    /** 池塘水平范围（含池沿） */
+    public static boolean inPondXZ(int x, int z) {
+        return x >= POND_X0 && x <= POND_X1 && z >= POND_Z0 && z <= POND_Z1;
     }
 
     /** 池塘结构（池沿、水、池底、海晶灯与渔获收购桶）受保护，任何人都不能拆 */
@@ -291,9 +315,9 @@ public class VoidWorld implements Listener {
         if (b.getX() == MineShop.CENTER_FISH_SHOP.getBlockX()
                 && b.getY() == MineShop.CENTER_FISH_SHOP.getBlockY()
                 && b.getZ() == MineShop.CENTER_FISH_SHOP.getBlockZ()) return true;
-        if (b.getY() != SURFACE_Y - 1 && b.getY() != SURFACE_Y && b.getY() != WALK_Y) return false;
+        if (b.getY() < POND_FLOOR_Y || b.getY() > WALK_Y) return false;
         int x = b.getX(), z = b.getZ();
-        return x >= POND_X0 && x <= POND_X1 && z >= POND_Z0 && z <= POND_Z1;
+        return inPondXZ(x, z);
     }
 
     /** 1-6 条草路中间浮空倒计时的位置 */
@@ -746,6 +770,7 @@ public class VoidWorld implements Listener {
             plugin.getConfig().set("void-glass-block-v1", true);
             plugin.getConfig().set("void-fence-gaps-v1", true);
             plugin.getConfig().set("void-pond-v1", true);
+            plugin.getConfig().set("void-pond-v2", true);
             plugin.persistConfig();
             if (fixedY) {
                 for (Mine m : plugin.mines.values()) plugin.queueReset(m, false, "修正矿场向上生成");
@@ -808,6 +833,12 @@ public class VoidWorld implements Listener {
                 plugin.shop.ensureFishingRod();
                 plugin.getLogger().info("矿场中心钓鱼池塘已建成：手持钓竿抛竿钓鱼，池塘旁炼药锅卖渔获");
                 plugin.getConfig().set("void-pond-v1", true);
+                plugin.persistConfig();
+            }
+            if (!plugin.getConfig().getBoolean("void-pond-v2", false)) {
+                // 旧存档：池塘扩大加深到可游泳，不影响矿体、箱子与积分
+                patchPondV2(w);
+                plugin.getConfig().set("void-pond-v2", true);
                 plugin.persistConfig();
             }
         }
@@ -1009,6 +1040,8 @@ public class VoidWorld implements Listener {
         for (int x = bx; x < bx + 16; x++) {
             for (int z = bz; z < bz + 16; z++) {
                 for (int y = VEIL_MIN_Y; y <= VEIL_MAX_Y; y++) {
+                    // 池塘水体、池壁与池底对非 OP 保持可见，保证能正常下水游泳
+                    if (y >= POND_FLOOR_Y && inPondXZ(x, z)) continue;
                     BlockData real = w.getBlockAt(x, y, z).getBlockData();
                     if (real.getMaterial().isAir()) continue;
                     changes.put(Position.block(x, y, z), hide ? AIR_DATA : real);
@@ -1051,6 +1084,7 @@ public class VoidWorld implements Listener {
     private void hideBelowForOthers(Block b) {
         if (!enabled || b == null || !worldName.equals(b.getWorld().getName())) return;
         if (b.getY() < VEIL_MIN_Y || b.getY() > VEIL_MAX_Y) return;
+        if (b.getY() >= POND_FLOOR_Y && inPondXZ(b.getX(), b.getZ())) return;
         for (Player q : Bukkit.getOnlinePlayers()) {
             if (plugin.isAdmin(q) || !worldName.equals(q.getWorld().getName())) continue;
             if (q.getLocation().distanceSquared(b.getLocation()) > 1024) continue;
@@ -1386,12 +1420,11 @@ public class VoidWorld implements Listener {
         Boolean was = lastInMine.get(p.getUniqueId());
         long now = System.currentTimeMillis();
 
-        // 非 OP 掉出草地以下 / 任意方式低于站立层一格：立刻拉回安全点（池塘内允许到池底，保证能钓鱼）
+        // 非 OP 掉出草地以下 / 任意方式低于站立层一格：立刻拉回安全点（池塘内允许下到池底游泳）
         if (inVoid && !plugin.isAdmin(p)) {
             Location cur = p.getLocation();
-            boolean inPond = cur.getBlockX() >= POND_X0 && cur.getBlockX() <= POND_X1
-                    && cur.getBlockZ() >= POND_Z0 && cur.getBlockZ() <= POND_Z1;
-            double minY = inPond ? SURFACE_Y - 1 : WALK_Y;
+            boolean inPond = inPondXZ(cur.getBlockX(), cur.getBlockZ());
+            double minY = inPond ? POND_FLOOR_Y : WALK_Y;
             if (cur.getY() < minY) {
                 Location safe = null;
                 Integer lk = lockedMine.get(p.getUniqueId());

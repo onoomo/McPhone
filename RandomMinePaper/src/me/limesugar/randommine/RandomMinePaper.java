@@ -84,6 +84,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         Bukkit.getPluginManager().registerEvents(bots, this);
         Bukkit.getPluginManager().registerEvents(shield, this);
         Bukkit.getPluginManager().registerEvents(fishing, this);
+        fishing.start();
 
         tickTask = Bukkit.getScheduler().runTaskTimer(this, this::tick, 20L, 20L);
         batchTask = Bukkit.getScheduler().runTaskTimer(this, this::batch, 1L, 1L);
@@ -201,6 +202,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         y.set("void-glass-block-v1", getConfig().getBoolean("void-glass-block-v1", false));
         y.set("void-fence-gaps-v1", getConfig().getBoolean("void-fence-gaps-v1", false));
         y.set("void-pond-v1", getConfig().getBoolean("void-pond-v1", false));
+        y.set("void-pond-v2", getConfig().getBoolean("void-pond-v2", false));
         ConfigurationSection sh = y.createSection("shop");
         shop.save(sh);
         ConfigurationSection bt = y.createSection("bots");
