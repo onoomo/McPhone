@@ -58,7 +58,7 @@ rotate  定时轮换：每隔 N 秒换一种矿物并重新布矿，附近玩家
   · 矿场内部入口两侧（y=65，讲台在左、木桶在右，具体坐标按各档入口方向计算，/rmine shop check 可查）
     讲台 LECTERN → 矿物换积分
     木桶 BARREL  → 积分换物品/建筑材料
-  · 中心工具商店（3,65,0，中心返回按钮旁）：锻造台 SMITHING_TABLE → 积分换 29 种工具（可带出）
+  · 中心工具商店（3,65,0，中心返回按钮旁）：锻造台 SMITHING_TABLE → 积分换 29 种工具（绑定矿场不可带出）
 首次进入赠送：config.yml 中 shop.welcome-points（默认 200），每人首次进入 minevoid 自动发放一次，
   shop.welcome-given 永久记录已领玩家 UUID；改 0 可关闭
 积分独立：矿场只使用 shop.local-points，不调用 GamblerPaper 钱包，与世界外插件零共享

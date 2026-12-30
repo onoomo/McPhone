@@ -111,7 +111,7 @@ public class MineShop implements Listener {
     public final NamespacedKey ROD_OWN_KEY;
     public final NamespacedKey BOUND_KEY;
     public final NamespacedKey CATCH_KEY;
-    public static final String SHOP_LORE = ChatColor.DARK_GRAY + "[矿场商店兑换 · 可带出]";
+    public static final String SHOP_LORE = ChatColor.DARK_GRAY + "[矿场商店兑换]";
     public boolean enabled = true;
     /** 矿场与其他世界背包彻底隔离：进入时给外部物品打标，离开时原样保留，不误删 Gambler 等插件物品 */
     public boolean keepOutsideItems = true;
@@ -164,7 +164,7 @@ public class MineShop implements Listener {
         rod.setItemMeta(meta);
     }
 
-    /** 给商店兑换物品打「可带出」标记（PDC + 可见 lore） */
+    /** 给商店兑换物品打标记（PDC + 可见 lore）；工具与装备自动绑定矿场，不可带出 */
     public ItemStack markShopItem(ItemStack it) {
         if (it == null || it.getType().isAir()) return it;
         applyRodDurability(it);
@@ -172,9 +172,11 @@ public class MineShop implements Listener {
         if (meta == null) return it;
         meta.getPersistentDataContainer().set(SHOP_KEY, PersistentDataType.BYTE, (byte) 1);
         List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+        lore.removeIf(s -> s != null && s.contains("矿场商店兑换"));
         if (!lore.contains(SHOP_LORE)) lore.add(SHOP_LORE);
         meta.setLore(lore);
         it.setItemMeta(meta);
+        if (isToolType(it.getType())) markBoundTool(it);
         return it;
     }
 
@@ -183,7 +185,12 @@ public class MineShop implements Listener {
         ItemMeta meta = it.getItemMeta();
         if (meta == null) return false;
         if (Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(SHOP_KEY, PersistentDataType.BYTE))) return true;
-        return meta.hasLore() && meta.getLore().contains(SHOP_LORE);
+        return meta.hasLore() && meta.getLore().stream().anyMatch(s -> s != null && s.contains("矿场商店兑换"));
+    }
+
+    /** 工具/武器/装备等耐久物品，或在工具商店上架过的物品 */
+    private boolean isToolType(Material m) {
+        return m != null && (m.getMaxDurability() > 0 || toolItems.containsKey(m));
     }
 
     /** 是否为矿场专属钓竿（仅 minevoid 世界可用，带出后失效） */
@@ -202,7 +209,7 @@ public class MineShop implements Listener {
         if (meta == null) return it;
         meta.getPersistentDataContainer().set(ROD_OWN_KEY, PersistentDataType.BYTE, (byte) 1);
         List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
-        lore.removeIf(s -> s != null && (s.contains(MINE_ROD_LORE) || s.equals(SHOP_LORE)
+        lore.removeIf(s -> s != null && (s.contains(MINE_ROD_LORE) || s.contains("矿场商店兑换")
                 || s.contains("带出矿场后无法钓鱼")));
         lore.add(MINE_ROD_LORE);
         lore.add(ChatColor.RED + "仅限矿场世界使用，带出矿场后无法钓鱼");
@@ -243,7 +250,9 @@ public class MineShop implements Listener {
         ItemMeta meta = it.getItemMeta();
         if (meta == null) return false;
         if (Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(BOUND_KEY, PersistentDataType.BYTE))) return true;
-        return meta.hasLore() && meta.getLore().contains(BOUND_LORE);
+        if (meta.hasLore() && meta.getLore().contains(BOUND_LORE)) return true;
+        // 商店兑换的工具/装备一律绑定，旧标记物品同样禁止带出
+        return isToolType(it.getType()) && isShopItem(it);
     }
 
     /** 给商店兑换工具打世界绑定标记（离开寄存、进入归还） */
@@ -253,7 +262,7 @@ public class MineShop implements Listener {
         if (meta == null) return it;
         meta.getPersistentDataContainer().set(BOUND_KEY, PersistentDataType.BYTE, (byte) 1);
         List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
-        lore.removeIf(s -> s != null && (s.equals(BOUND_LORE) || s.equals(SHOP_LORE)));
+        lore.removeIf(s -> s != null && (s.equals(BOUND_LORE) || s.contains("矿场商店兑换")));
         lore.add(BOUND_LORE);
         meta.setLore(lore);
         it.setItemMeta(meta);
@@ -985,7 +994,7 @@ public class MineShop implements Listener {
                     + " 积分 → 获得 " + Mine.cnName(tool) + " ×" + en.amount
                     + (tool == Material.FISHING_ROD
                     ? ChatColor.RED + "（矿场专属，带出世界后无法钓鱼）"
-                    : ChatColor.GRAY + "（可带出矿场）"));
+                    : ChatColor.YELLOW + "（矿场绑定，不可带出，离开寄存、进入归还）"));
             openTool(p);
             return;
         }
@@ -1300,10 +1309,7 @@ public class MineShop implements Listener {
     private void giveItems(Player p, Material mat, int amount) {
         ItemStack stack = new ItemStack(mat, amount);
         if (mat == Material.FISHING_ROD) markMineRod(stack);
-        else {
-            markShopItem(stack);
-            if (toolItems.containsKey(mat)) markBoundTool(stack);
-        }
+        else markShopItem(stack);
         Map<Integer, ItemStack> left = p.getInventory().addItem(stack);
         if (!left.isEmpty()) {
             p.getWorld().dropItemNaturally(p.getLocation(), left.values().iterator().next());
@@ -1358,7 +1364,7 @@ public class MineShop implements Listener {
         inv.setItem(22, item(Material.BARREL, ChatColor.AQUA + "4. 怎么获得建筑/工具/其他物品",
                 ChatColor.WHITE + "矿场内部入口右侧「木桶」= 积分换建材/物品",
                 ChatColor.WHITE + "中心金块按钮旁「锻造台」= 积分换工具",
-                ChatColor.GRAY + "镐/斧/铲/剑/弓/桶/鞘翅等都能换，兑换物可带出",
+                ChatColor.GRAY + "镐/斧/铲/剑/弓/桶/鞘翅等都能换，兑换工具绑定矿场不可带出",
                 ChatColor.GREEN + "首次进入矿场赠送 " + fmt(welcomePoints) + " 积分"));
         inv.setItem(23, item(Material.GOLD_INGOT, ChatColor.AQUA + "5. 积分还能怎么赚",
                 ChatColor.GRAY + "矿场积分为独立存档，与 GamblerPaper 钱包互不共享",
@@ -1395,7 +1401,7 @@ public class MineShop implements Listener {
                 ChatColor.YELLOW + "右键机器人: 领取积分 / 升级 / 收回；/rmine bots 查看"));
         inv.setItem(34, item(Material.FISHING_ROD, ChatColor.AQUA + "12. 中心钓鱼池塘 · 钓竿专属升级",
                 ChatColor.WHITE + "中心平台东北侧有一方水池，手持钓竿抛竿即可钓鱼",
-                ChatColor.GRAY + "钓到鱼 / 宝藏 / 稀有珍品，带可带出标记",
+                ChatColor.GRAY + "钓到鱼 / 宝藏 / 稀有珍品，仅限矿场内出售，不可带出",
                 ChatColor.GRAY + "池塘旁「炼药锅」= 渔获收购桶，点开一键卖渔获",
                 ChatColor.GREEN + "讲台「一键出售」也会把渔获与矿物一起结算",
                 ChatColor.YELLOW + "没钓竿可在中心工具商店用积分兑换（FISHING_ROD）",
@@ -1477,14 +1483,14 @@ public class MineShop implements Listener {
         p.openInventory(inv);
     }
 
-    /** 中心工具商店：积分兑换镐/斧/铲/剑/弓/桶等工具（兑换物带可带出标记） */
+    /** 中心工具商店：积分兑换镐/斧/铲/剑/弓/桶等工具（兑换工具绑定矿场，不可带出） */
     public void openTool(Player p) {
         Inventory inv = Bukkit.createInventory(new ShopHolder("tool", 0), 54,
                 ChatColor.AQUA + "✦ 中心工具商店 · 积分兑换工具");
         border(inv);
         inv.setItem(4, item(Material.SMITHING_TABLE, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
                 ChatColor.GRAY + "首次进入矿场赠送 " + fmt(welcomePoints) + " 积分",
-                ChatColor.GRAY + "点击工具扣除积分并领取（兑换物可带出矿场）"));
+                ChatColor.YELLOW + "点击工具扣除积分并领取（绑定矿场，离开寄存、进入归还）"));
         inv.setItem(5, item(Material.ANVIL, ChatColor.GOLD + "工具升级台 · 强化手持工具",
                 ChatColor.GRAY + "普通工具 Lv.1 ~ Lv.5（材质 + 附魔）",
                 ChatColor.AQUA + "手持钓竿进入 1 ~ 6 级专属升级（咬钩/数量/稀有/售价）",
@@ -1504,7 +1510,7 @@ public class MineShop implements Listener {
                     ChatColor.GRAY + tool.name(),
                     ChatColor.GOLD + "价格: " + fmt(en.price) + " 积分",
                     (balance(p) >= en.price ? ChatColor.GREEN + "● 积分足够" : ChatColor.RED + "○ 积分不足"),
-                    ChatColor.YELLOW + "点击兑换 · 可带出"));
+                    ChatColor.YELLOW + "点击兑换 · 绑定矿场不可带出"));
         }
         p.openInventory(inv);
     }
@@ -1619,7 +1625,7 @@ public class MineShop implements Listener {
                     ChatColor.GRAY + Mine.cnName(hand.getType()) + "  Lv." + lv + " → Lv." + next,
                     ChatColor.YELLOW + "消耗 " + fmt(price) + " 矿场积分",
                     (balance(p) >= price ? ChatColor.GREEN + "● 积分足够" : ChatColor.RED + "○ 积分不足"),
-                    ChatColor.AQUA + "提升材质与附魔 · 升级后可带出矿场"));
+                    ChatColor.AQUA + "提升材质与附魔 · 升级工具仍绑定矿场不可带出"));
         }
         inv.setItem(24, item(Material.BOOK, ChatColor.AQUA + "升级说明",
                 ChatColor.GRAY + "保留原工具类型与已有附魔，逐级强化",
@@ -1635,7 +1641,7 @@ public class MineShop implements Listener {
         p.openInventory(inv);
     }
 
-    /** 执行手持工具升级：扣矿场积分 → 提升材质与附魔 → 打升级与可带出标记 */
+    /** 执行手持工具升级：扣矿场积分 → 提升材质与附魔 → 打升级与矿场绑定标记 */
     private void doUpgrade(Player p) {
         ItemStack hand = p.getInventory().getItemInMainHand();
         if (!isUpgradable(hand)) {
@@ -1664,7 +1670,7 @@ public class MineShop implements Listener {
             meta.getPersistentDataContainer().set(UPGRADE_KEY, PersistentDataType.INTEGER, next);
             meta.setDisplayName(ChatColor.AQUA + "矿场升级 · " + upgradeName(next) + " " + Mine.cnName(out.getType()));
             List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
-            lore.removeIf(s -> s != null && (s.contains("[矿场升级") || s.equals(SHOP_LORE)));
+            lore.removeIf(s -> s != null && (s.contains("[矿场升级") || s.contains("矿场商店兑换")));
             lore.add(ChatColor.GOLD + "[矿场升级 Lv." + next + "]");
             meta.setLore(lore);
             if (meta instanceof org.bukkit.inventory.meta.Damageable) {

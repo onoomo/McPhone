@@ -153,7 +153,7 @@ public class MineBot implements Listener {
         return PRICE[Math.max(0, Math.min(MAX_LEVEL - 1, level - 1))];
     }
 
-    /** 生成机器人物品（带 PDC 等级与「可带出」标记） */
+    /** 生成机器人物品（带 PDC 等级与商店兑换标记） */
     public ItemStack botItem(int level) {
         int lv = Math.max(1, Math.min(MAX_LEVEL, level));
         ItemStack it = new ItemStack(BOT_BLOCK);
@@ -485,7 +485,7 @@ public class MineBot implements Listener {
                     ChatColor.GRAY + "最高等级，无需继续升级"));
         }
         inv.setItem(26, item(Material.CHEST, ChatColor.YELLOW + "收回机器人",
-                ChatColor.GRAY + "退回机器人物品到背包（保留等级与可带出标记）"));
+                ChatColor.GRAY + "退回机器人物品到背包（保留等级与商店兑换标记）"));
         inv.setItem(45, item(Material.ARROW, ChatColor.WHITE + "关闭"));
         p.openInventory(inv);
     }
