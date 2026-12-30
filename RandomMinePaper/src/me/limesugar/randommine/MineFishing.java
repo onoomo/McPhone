@@ -221,12 +221,29 @@ public class MineFishing implements Listener {
         return (rod != null && rod.getType() == Material.FISHING_ROD) ? rod : null;
     }
 
+    /** 把玩家手持的旧钓竿（含原版 64 点耐久）规范到 10 点耐久上限 */
+    private void normalizeHeldRod(Player p) {
+        ItemStack main = p.getInventory().getItemInMainHand();
+        boolean off = main == null || main.getType() != Material.FISHING_ROD;
+        ItemStack rod = off ? p.getInventory().getItemInOffHand() : main;
+        if (rod == null || rod.getType() != Material.FISHING_ROD) return;
+        ItemMeta meta = rod.getItemMeta();
+        if (!(meta instanceof Damageable)) return;
+        int oldMax = MineShop.rodMaxDurability(rod);
+        int oldDmg = ((Damageable) meta).getDamage();
+        MineShop.applyRodDurability(rod);
+        ItemMeta after = rod.getItemMeta();
+        int newMax = MineShop.rodMaxDurability(rod);
+        int newDmg = after instanceof Damageable ? ((Damageable) after).getDamage() : oldDmg;
+        if (oldMax != newMax || oldDmg != newDmg) setHeldRod(p, off, rod);
+    }
+
     /** 升级钓竿耐久锁死在最后一格时禁止再钓，提示回铁砧修复 */
     private boolean isWornOut(Player p, ItemStack rod) {
         if (plugin.shop.rodLevel(rod) <= 0) return false;
         ItemMeta meta = rod.getItemMeta();
         if (!(meta instanceof Damageable)) return false;
-        int max = rod.getType().getMaxDurability();
+        int max = MineShop.rodMaxDurability(rod);
         if (((Damageable) meta).getDamage() < max - 1) return false;
         UUID id = p.getUniqueId();
         long now = System.currentTimeMillis();
@@ -249,7 +266,7 @@ public class MineFishing implements Listener {
         int unbreaking = meta.getEnchantLevel(Enchantment.UNBREAKING);
         if (unbreaking > 0 && rnd.nextInt(unbreaking + 1) > 0) return;
         Damageable d = (Damageable) meta;
-        int max = rod.getType().getMaxDurability();
+        int max = MineShop.rodMaxDurability(rod);
         int next = d.getDamage() + 1;
         if (next >= max) {
             if (plugin.shop.rodLevel(rod) > 0) {
@@ -316,6 +333,7 @@ public class MineFishing implements Listener {
 
     /** 按钓竿等级发放 1~6 件渔获，Lv.6 每竿必出一件稀有珍品，并消耗 1 点钓竿耐久 */
     private void giveCatch(Player p, int rodLevel) {
+        normalizeHeldRod(p);
         ItemStack held = heldRod(p);
         if (held != null && isWornOut(p, held)) return;
         int[] range = MineShop.rodCountRange(rodLevel);

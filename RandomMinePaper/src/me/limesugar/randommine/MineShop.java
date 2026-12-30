@@ -49,6 +49,7 @@ public class MineShop implements Listener {
     private static final double[] UPGRADE_PRICES = {0, 80, 180, 360, 700, 1200};
     /** 钓竿专属升级：Lv.0 普通 → Lv.6 神话，速度 / 数量 / 稀有度 / 售价加成逐级提升 */
     public static final int MAX_ROD_LEVEL = 6;
+    public static final int ROD_MAX_DURABILITY = 10; // 矿场钓竿耐久上限（10 点，每钓一次扣 1 点）
     public static final double ROD_REPAIR_PRICE = 20.0; // 钓竿修复耐久积分
     private static final String[] ROD_NAMES = {"普通", "灵巧", "幸运", "宝藏", "深渊", "传说", "神话"};
     private static final double[] ROD_PRICES = {0, 60, 140, 280, 520, 900, 1500};
@@ -126,9 +127,39 @@ public class MineShop implements Listener {
         defaults();
     }
 
+    /** 钓竿当前实际最大耐久（优先取 Paper 的 max_damage 覆盖值） */
+    public static int rodMaxDurability(ItemStack rod) {
+        if (rod == null || rod.getType() != Material.FISHING_ROD) return 0;
+        ItemMeta meta = rod.getItemMeta();
+        if (meta instanceof org.bukkit.inventory.meta.Damageable) {
+            org.bukkit.inventory.meta.Damageable d = (org.bukkit.inventory.meta.Damageable) meta;
+            if (d.hasMaxDamage() && d.getMaxDamage() > 0) return d.getMaxDamage();
+        }
+        return rod.getType().getMaxDurability();
+    }
+
+    /** 将钓竿耐久上限规范为 10 点；旧 64 点钓竿按已用比例折算，不凭空回满或报废 */
+    public static void applyRodDurability(ItemStack rod) {
+        if (rod == null || rod.getType() != Material.FISHING_ROD) return;
+        ItemMeta meta = rod.getItemMeta();
+        if (!(meta instanceof org.bukkit.inventory.meta.Damageable)) return;
+        org.bukkit.inventory.meta.Damageable d = (org.bukkit.inventory.meta.Damageable) meta;
+        int oldMax = d.hasMaxDamage() && d.getMaxDamage() > 0 ? d.getMaxDamage() : rod.getType().getMaxDurability();
+        if (oldMax == ROD_MAX_DURABILITY) {
+            if (d.getDamage() > ROD_MAX_DURABILITY - 1) d.setDamage(ROD_MAX_DURABILITY - 1);
+        } else {
+            int used = Math.max(0, d.getDamage());
+            int scaled = oldMax > 0 ? (int) Math.ceil((double) used * ROD_MAX_DURABILITY / oldMax) : 0;
+            d.setDamage(Math.max(0, Math.min(ROD_MAX_DURABILITY - 1, scaled)));
+        }
+        d.setMaxDamage(ROD_MAX_DURABILITY);
+        rod.setItemMeta(meta);
+    }
+
     /** 给商店兑换物品打「可带出」标记（PDC + 可见 lore） */
     public ItemStack markShopItem(ItemStack it) {
         if (it == null || it.getType().isAir()) return it;
+        applyRodDurability(it);
         ItemMeta meta = it.getItemMeta();
         if (meta == null) return it;
         meta.getPersistentDataContainer().set(SHOP_KEY, PersistentDataType.BYTE, (byte) 1);
@@ -1027,7 +1058,8 @@ public class MineShop implements Listener {
                 ChatColor.YELLOW + "没钓竿可在中心工具商店用积分兑换（FISHING_ROD）",
                 ChatColor.GOLD + "手持钓竿点中心「铁砧」→ 专属升级 Lv.1~Lv.6",
                 ChatColor.GRAY + "咬钩更快 / 一次多钓 / 稀有加权 / 渔获售价最高 +80%",
-                ChatColor.AQUA + "每钓一次耗 1 点耐久，铁砧花 " + fmt(ROD_REPAIR_PRICE) + " 积分可修满"));
+                ChatColor.AQUA + "钓竿耐久上限 " + ROD_MAX_DURABILITY + " 点，每钓一次耗 1 点",
+                ChatColor.GOLD + "耐久耗尽：铁砧花 " + fmt(ROD_REPAIR_PRICE) + " 积分修满，或升级自动修满"));
         inv.setItem(32, item(Material.COMPASS, ChatColor.AQUA + "9. 常用命令",
                 ChatColor.YELLOW + "/rmine guide   打开本说明页",
                 ChatColor.YELLOW + "/rmine help    查看全部命令",
@@ -1420,14 +1452,25 @@ public class MineShop implements Listener {
         return 0;
     }
 
+    /** 规范主手钓竿为 10 点耐久上限，保证界面显示与实际一致 */
+    private ItemStack normalizeHandRod(Player p) {
+        ItemStack hand = p.getInventory().getItemInMainHand();
+        if (!isFishingRod(hand)) return hand;
+        applyRodDurability(hand);
+        p.getInventory().setItemInMainHand(hand);
+        return hand;
+    }
+
     /** 钓竿专属升级界面（手持钓竿时从工具升级台进入） */
     public void openRodUpgrade(Player p) {
+        normalizeHandRod(p);
         Inventory inv = Bukkit.createInventory(new ShopHolder("rod-upgrade", 0), 54,
                 ChatColor.AQUA + "✦ 钓竿专属升级 · Lv.1 ~ Lv.6");
         border(inv);
         inv.setItem(4, item(Material.FISHING_ROD, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
                 ChatColor.GRAY + "手持钓竿逐级强化：咬钩更快、一次多钓、稀有加权、渔获加价",
-                ChatColor.GOLD + "最高 Lv.6 神话 · 升级钓竿带可带出标记"));
+                ChatColor.GOLD + "最高 Lv.6 神话 · 升级钓竿带可带出标记",
+                ChatColor.AQUA + "钓竿耐久上限 " + ROD_MAX_DURABILITY + " 点，每钓一次消耗 1 点"));
         inv.setItem(6, item(Material.SMITHING_TABLE, ChatColor.AQUA + "返回工具商店",
                 ChatColor.GRAY + "兑换普通钓竿 / 其他工具"));
         inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
@@ -1444,7 +1487,7 @@ public class MineShop implements Listener {
             List<String> lore = dm.hasLore() ? new ArrayList<>(dm.getLore()) : new ArrayList<>();
             lore.removeIf(s -> s != null && (s.contains("[钓竿升级预览") || s.contains("[耐久]")));
             if (valid) {
-                int max = hand.getType().getMaxDurability();
+                int max = rodMaxDurability(hand);
                 int dmg = dm instanceof org.bukkit.inventory.meta.Damageable
                         ? ((org.bukkit.inventory.meta.Damageable) dm).getDamage() : 0;
                 lore.add(ChatColor.GRAY + "[耐久] " + Math.max(0, max - dmg) + "/" + max
@@ -1470,7 +1513,7 @@ public class MineShop implements Listener {
         // 耐久修复按钮（slot 21）
         if (valid && dm instanceof org.bukkit.inventory.meta.Damageable) {
             int dmg = ((org.bukkit.inventory.meta.Damageable) dm).getDamage();
-            int max = hand.getType().getMaxDurability();
+            int max = rodMaxDurability(hand);
             if (dmg > 0) {
                 inv.setItem(21, item(Material.EXPERIENCE_BOTTLE,
                         ChatColor.GREEN + "修复钓竿耐久（" + fmt(ROD_REPAIR_PRICE) + " 积分）",
@@ -1510,7 +1553,7 @@ public class MineShop implements Listener {
                 ChatColor.GRAY + "等级越高：咬钩越快、一次钓得越多、越容易出珍品",
                 ChatColor.GREEN + "带升级标记的钓竿钓到的渔获自带加价",
                 ChatColor.YELLOW + "讲台一键出售也会按加价结算",
-                ChatColor.AQUA + "每钓一次消耗 1 点耐久（耐久附魔可减免）",
+                ChatColor.AQUA + "耐久上限 " + ROD_MAX_DURABILITY + " 点，每钓一次消耗 1 点（耐久附魔可减免）",
                 ChatColor.GOLD + "耐久耗尽：点左侧经验瓶花 " + fmt(ROD_REPAIR_PRICE) + " 积分修复，或升级自动修满"));
         for (int i = 1; i <= MAX_ROD_LEVEL; i++) {
             int[] cnt = rodCountRange(i);
@@ -1528,7 +1571,7 @@ public class MineShop implements Listener {
 
     /** 执行钓竿专属升级：扣积分 → 写钓竿等级 → 施加专属附魔 → 打可带出标记 */
     private void doRodUpgrade(Player p) {
-        ItemStack hand = p.getInventory().getItemInMainHand();
+        ItemStack hand = normalizeHandRod(p);
         if (!isFishingRod(hand)) {
             p.sendMessage(plugin.TAG + ChatColor.RED + "请手持钓竿再点击升级");
             return;
@@ -1571,7 +1614,7 @@ public class MineShop implements Listener {
 
     /** 修复手持钓竿耐久（保留等级、附魔与名称） */
     private void doRodRepair(Player p) {
-        ItemStack hand = p.getInventory().getItemInMainHand();
+        ItemStack hand = normalizeHandRod(p);
         if (!isFishingRod(hand)) {
             p.sendMessage(plugin.TAG + ChatColor.RED + "请手持钓竿再点击修复");
             return;
@@ -1585,6 +1628,7 @@ public class MineShop implements Listener {
         if (!spendPoints(p, ROD_REPAIR_PRICE)) return;
         ((org.bukkit.inventory.meta.Damageable) meta).setDamage(0);
         hand.setItemMeta(meta);
+        applyRodDurability(hand);
         p.getInventory().setItemInMainHand(hand);
         p.sendMessage(plugin.TAG + ChatColor.GREEN + "钓竿耐久已修满（消耗 " + fmt(ROD_REPAIR_PRICE) + " 积分）");
     }
