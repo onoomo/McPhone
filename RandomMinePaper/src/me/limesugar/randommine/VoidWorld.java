@@ -9,10 +9,14 @@ import org.bukkit.World;
 import org.bukkit.WorldBorder;
 import org.bukkit.WorldCreator;
 import org.bukkit.WorldType;
+import org.bukkit.Chunk;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.Sign;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.FaceAttachable;
+import io.papermc.paper.event.packet.PlayerChunkLoadEvent;
+import io.papermc.paper.math.Position;
 import org.bukkit.block.data.type.Switch;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
@@ -28,6 +32,7 @@ import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 
@@ -66,6 +71,13 @@ public class VoidWorld implements Listener {
     /** 掉入虚空救回的安全落脚点（草平台内有实体方块支撑） */
     public static final Location SAFE_POS = new Location(null, 0.5, WALK_Y, 4.5);
     private final Map<UUID, Long> lastRescue = new HashMap<>();
+    /** 非 OP 客户端隐藏草地层以下方块（仅视觉，服务端方块不动，OP 正常可见） */
+    private static final int VEIL_MIN_Y = 48;            // 下方支撑结构最低 y=50，留两格余量
+    private static final int VEIL_MAX_Y = SURFACE_Y - 1; // 草方块在 y=64，隐藏其下方 y<=63
+    private static final BlockData AIR_DATA = Material.AIR.createBlockData();
+    private final Map<UUID, Boolean> veilAdmin = new HashMap<>();
+    private final Map<UUID, ArrayDeque<Chunk>> veilQueue = new HashMap<>();
+    private int veilTask = -1;
 
     /** 矿场入口动态边界门：玩家进入矿场后自动封门，点门口按钮才放行 */
     private static final Material GATE_BLOCK = Material.GLASS; // 整块玻璃，碰撞箱完整（避免基岩版穿过玻璃板）
@@ -949,12 +961,16 @@ public class VoidWorld implements Listener {
             stripOnLeave(p, "离开矿场");
             returnPos.remove(p.getUniqueId());
             lastInMine.remove(p.getUniqueId());
+            veilAdmin.remove(p.getUniqueId());
+            veilQueue.remove(p.getUniqueId());
             unlock(p);
             return;
         }
         if (worldName.equals(p.getWorld().getName())) {
             plugin.shop.markInventoryOnEnter(p); // 给外部世界带入物品打标，与其他插件背包隔离
             plugin.shop.grantWelcome(p); // 首次进入赠送 200 矿场积分
+            veilAdmin.put(p.getUniqueId(), plugin.isAdmin(p));
+            refreshVeil(p, !plugin.isAdmin(p));
         }
         lastInMine.remove(p.getUniqueId());
     }
@@ -963,10 +979,99 @@ public class VoidWorld implements Listener {
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
         if (!enabled) return;
-        if (worldName.equals(e.getPlayer().getWorld().getName())) {
-            plugin.shop.markInventoryOnEnter(e.getPlayer());
-            plugin.shop.grantWelcome(e.getPlayer());
+        Player p = e.getPlayer();
+        if (worldName.equals(p.getWorld().getName())) {
+            plugin.shop.markInventoryOnEnter(p);
+            plugin.shop.grantWelcome(p);
+            veilAdmin.put(p.getUniqueId(), plugin.isAdmin(p));
+            refreshVeil(p, !plugin.isAdmin(p));
         }
+    }
+
+    // ==================== 非 OP 草地以下视觉遮蔽 ====================
+
+    /** 玩家新收到区块时，非 OP 立刻把该区块草地以下方块显示为空气 */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChunkLoad(PlayerChunkLoadEvent e) {
+        if (!enabled) return;
+        Player p = e.getPlayer();
+        if (!worldName.equals(p.getWorld().getName())) return;
+        if (plugin.isAdmin(p)) return;
+        veilChunk(p, e.getChunk(), true);
+    }
+
+    /** 对单个客户端隐藏/恢复区块内草地以下方块（仅发视觉包，服务端方块不变） */
+    private void veilChunk(Player p, Chunk c, boolean hide) {
+        if (!p.isOnline() || !worldName.equals(p.getWorld().getName())) return;
+        World w = p.getWorld();
+        int bx = c.getX() << 4, bz = c.getZ() << 4;
+        Map<Position, BlockData> changes = new HashMap<>();
+        for (int x = bx; x < bx + 16; x++) {
+            for (int z = bz; z < bz + 16; z++) {
+                for (int y = VEIL_MIN_Y; y <= VEIL_MAX_Y; y++) {
+                    BlockData real = w.getBlockAt(x, y, z).getBlockData();
+                    if (real.getMaterial().isAir()) continue;
+                    changes.put(Position.block(x, y, z), hide ? AIR_DATA : real);
+                }
+            }
+        }
+        if (!changes.isEmpty()) p.sendMultiBlockChange(changes);
+    }
+
+    /** 分帧对玩家已收到的全部区块应用/解除遮蔽，避免一次性发送卡顿 */
+    private void refreshVeil(Player p, boolean hide) {
+        if (!enabled || !p.isOnline() || !worldName.equals(p.getWorld().getName())) return;
+        veilQueue.computeIfAbsent(p.getUniqueId(), k -> new ArrayDeque<>()).addAll(p.getSentChunks());
+        if (veilTask >= 0) return;
+        veilTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            boolean any = false;
+            Iterator<Map.Entry<UUID, ArrayDeque<Chunk>>> it = veilQueue.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<UUID, ArrayDeque<Chunk>> en = it.next();
+                Player pl = Bukkit.getPlayer(en.getKey());
+                if (pl == null || !pl.isOnline() || !worldName.equals(pl.getWorld().getName())) {
+                    it.remove();
+                    continue;
+                }
+                boolean hideNow = !plugin.isAdmin(pl);
+                for (int n = 0; n < 4 && !en.getValue().isEmpty(); n++) {
+                    veilChunk(pl, en.getValue().poll(), hideNow);
+                    any = true;
+                }
+                if (en.getValue().isEmpty()) it.remove();
+            }
+            if (!any) {
+                Bukkit.getScheduler().cancelTask(veilTask);
+                veilTask = -1;
+            }
+        }, 1L, 1L).getTaskId();
+    }
+
+    /** OP 在草地以下改动方块后，同步给附近非 OP 客户端继续保持隐藏 */
+    private void hideBelowForOthers(Block b) {
+        if (!enabled || b == null || !worldName.equals(b.getWorld().getName())) return;
+        if (b.getY() < VEIL_MIN_Y || b.getY() > VEIL_MAX_Y) return;
+        for (Player q : Bukkit.getOnlinePlayers()) {
+            if (plugin.isAdmin(q) || !worldName.equals(q.getWorld().getName())) continue;
+            if (q.getLocation().distanceSquared(b.getLocation()) > 1024) continue;
+            q.sendBlockChange(b.getLocation(), AIR_DATA);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBelowPlace(org.bukkit.event.block.BlockPlaceEvent e) {
+        hideBelowForOthers(e.getBlockPlaced());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBelowBreak(org.bukkit.event.block.BlockBreakEvent e) {
+        hideBelowForOthers(e.getBlock());
+    }
+
+    @EventHandler
+    public void onVeilQuit(PlayerQuitEvent e) {
+        veilAdmin.remove(e.getPlayer().getUniqueId());
+        veilQueue.remove(e.getPlayer().getUniqueId());
     }
 
     // ==================== 矿场入口动态边界门 ====================
@@ -1267,6 +1372,12 @@ public class VoidWorld implements Listener {
         if (!enabled) return;
         Player p = e.getPlayer();
         boolean inVoid = worldName.equals(p.getWorld().getName());
+        // OP 权限变化时即时切换草地以下方块的客户端可见性
+        boolean adminNow = plugin.isAdmin(p);
+        Boolean adminBefore = veilAdmin.put(p.getUniqueId(), adminNow);
+        if (inVoid && adminBefore != null && adminBefore != adminNow) {
+            refreshVeil(p, !adminNow);
+        }
         Mine at = inVoid ? plugin.mineAt(p.getLocation()) : null;
         // 站在矿体顶部（高于 maxY、但在封顶之下）仍视为在矿场内，避免刚爬上去就被当成离场清空背包
         Integer lockedBefore = lockedMine.get(p.getUniqueId());
