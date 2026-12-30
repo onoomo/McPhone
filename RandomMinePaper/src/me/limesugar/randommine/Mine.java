@@ -399,12 +399,22 @@ public class Mine {
             case AMETHYST_SHARD: return "紫水晶碎片";
             case STICK: return "木棍";
             case GOLDEN_AXE: return "金斧";
+            case COBBLESTONE: return "圆石";
+            case STONE: return "石头";
+            case DEEPSLATE: return "深板岩";
+            case BASALT: return "玄武岩";
+            case NETHERRACK: return "下界岩";
+            case TUFF: return "凝灰岩";
+            case DIORITE: return "闪长岩";
+            case ANDESITE: return "安山岩";
+            case GRANITE: return "花岗岩";
+            case CALCITE: return "方解石";
+            case DIRT: return "泥土";
+            case GRAVEL: return "沙砾";
+            case SAND: return "沙子";
+            case SANDSTONE: return "砂岩";
             default: return m.name();
         }
-    }
-
-    public static ItemStack icon(Material m) {
-        return new ItemStack(m == null ? Material.STONE : m);
     }
 
     public boolean contains(Location loc) {

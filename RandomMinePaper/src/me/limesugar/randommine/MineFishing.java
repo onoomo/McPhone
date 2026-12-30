@@ -31,7 +31,7 @@ import java.util.UUID;
 
 /**
  * 中心钓鱼池塘：只在 minevoid 虚空世界生效，抛竿入水后稳定产出「矿场渔获」，
- * 带可带出标记，可在池塘旁收购桶或矿场讲台卖出换矿场积分。
+ * 仅限矿场内流通（不可带出，离开世界直接清空），可在池塘旁收购桶或矿场讲台卖出换矿场积分。
  */
 public class MineFishing implements Listener {
 
@@ -43,6 +43,10 @@ public class MineFishing implements Listener {
     private final Map<UUID, Long> granted = new HashMap<>();
     /** 耐久耗尽提示节流 */
     private final Map<UUID, Long> wornHint = new HashMap<>();
+    /** 非专属钓竿/跨世界提示节流 */
+    private final Map<UUID, Long> rodHint = new HashMap<>();
+    /** 两次发奖最小间隔（毫秒），避免基岩端重复触发/连点过快 */
+    private static final long CATCH_COOLDOWN_MS = 1000L;
     /** 玩家当前是否处于池塘增益中（用于进出提示） */
     private final Map<UUID, Boolean> pondBuffActive = new HashMap<>();
 
@@ -135,7 +139,19 @@ public class MineFishing implements Listener {
     public void onFish(PlayerFishEvent e) {
         Player p = e.getPlayer();
         if (!plugin.voidWorld.enabled) return;
-        if (!plugin.voidWorld.worldName.equals(p.getWorld().getName())) return;
+        boolean inVoid = plugin.voidWorld.worldName.equals(p.getWorld().getName());
+        ItemStack held = heldRod(p);
+        boolean mineRod = plugin.shop.isMineRod(held);
+        if (!inVoid && mineRod) {
+            rejectRod(e, p, "矿场专属钓竿只能在矿场世界使用，带出后无法钓鱼");
+            return;
+        }
+        if (!inVoid) return;
+        if (!mineRod) {
+            rejectRod(e, p, "矿场池塘只能使用矿场专属钓竿（中心工具商店 "
+                    + plugin.shop.fmt(MineShop.MINE_ROD_PRICE) + " 积分兑换）");
+            return;
+        }
         UUID id = p.getUniqueId();
         long now = System.currentTimeMillis();
         PlayerFishEvent.State state = e.getState();
@@ -149,9 +165,9 @@ public class MineFishing implements Listener {
             return;
         }
 
-        // 咬钩（BITE / LURED）：立即兑现，兼容 Java 原版流程
+        // 咬钩（BITE / LURED）：立即兑现，衔接 Java 原版钓鱼流程
         if (state == PlayerFishEvent.State.BITE || state == PlayerFishEvent.State.LURED) {
-            if (isNearPond(p) && now - granted.getOrDefault(id, 0L) >= 400L) {
+            if (isNearPond(p) && now - granted.getOrDefault(id, 0L) >= CATCH_COOLDOWN_MS) {
                 ItemStack rod = heldRod(p);
                 if (rod != null) {
                     pending.remove(id);
@@ -191,7 +207,7 @@ public class MineFishing implements Listener {
                 || state == PlayerFishEvent.State.CAUGHT_ENTITY) {
             // 基岩端常见「点一下抛竿、再点一下收竿」或长按连发：收竿时立即兑现，避免 pending 被清掉钓不到
             Long start = pending.remove(id);
-            if (start != null && now - granted.getOrDefault(id, 0L) >= 400L && isNearPond(p)) {
+            if (start != null && now - granted.getOrDefault(id, 0L) >= CATCH_COOLDOWN_MS && isNearPond(p)) {
                 ItemStack rod = heldRod(p);
                 if (rod != null) {
                     granted.put(id, now);
@@ -208,15 +224,48 @@ public class MineFishing implements Listener {
         }
     }
 
-    /** 兜底：Geyser/基岩端有时只触发 use item 而不触发 FishHook 状态 */
-    @EventHandler(priority = EventPriority.MONITOR)
+    /** 兜底：Geyser/基岩端有时只触发 use item 而不触发 FishHook 状态；同时拦截非法钓竿 */
+    @EventHandler(priority = EventPriority.HIGH)
     public void onUseRod(PlayerInteractEvent e) {
         if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
-        Player p = e.getPlayer();
         if (!plugin.voidWorld.enabled) return;
-        if (!isNearPond(p)) return;
+        Player p = e.getPlayer();
         ItemStack rod = heldRod(p);
-        if (rod != null) scheduleCatch(p, rod);
+        if (rod == null) return;
+        boolean inVoid = plugin.voidWorld.worldName.equals(p.getWorld().getName());
+        boolean mineRod = plugin.shop.isMineRod(rod);
+        if (!inVoid && mineRod) {
+            e.setCancelled(true);
+            hintRod(p, "矿场专属钓竿只能在矿场世界使用，带出后无法钓鱼");
+            return;
+        }
+        if (!inVoid) return;
+        if (!mineRod) {
+            e.setCancelled(true);
+            hintRod(p, "矿场池塘只能使用矿场专属钓竿（中心工具商店 "
+                    + plugin.shop.fmt(MineShop.MINE_ROD_PRICE) + " 积分兑换）");
+            return;
+        }
+        if (!isNearPond(p)) return;
+        scheduleCatch(p, rod);
+    }
+
+    /** 拒绝非法钓竿：取消事件、移除浮标与钓获物，并节流提示 */
+    private void rejectRod(PlayerFishEvent e, Player p, String msg) {
+        FishHook hook = e.getHook();
+        if (hook != null && hook.isValid()) hook.remove();
+        Entity caught = e.getCaught();
+        if (caught != null) caught.remove();
+        e.setCancelled(true);
+        hintRod(p, msg);
+    }
+
+    private void hintRod(Player p, String msg) {
+        UUID id = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        if (now - rodHint.getOrDefault(id, 0L) < 1500L) return;
+        rodHint.put(id, now);
+        p.sendMessage(plugin.TAG + ChatColor.RED + msg);
     }
 
     /** 池沿附近（池塘 3..7,64,-7..-3，中心 5,65,-5） */
@@ -230,11 +279,11 @@ public class MineFishing implements Listener {
     private void scheduleCatch(Player p, ItemStack rod) {
         UUID id = p.getUniqueId();
         long now = System.currentTimeMillis();
-        if (now - granted.getOrDefault(id, 0L) < 400L) return;
+        if (now - granted.getOrDefault(id, 0L) < CATCH_COOLDOWN_MS) return;
         if (pending.containsKey(id)) return;
         if (isWornOut(p, rod)) return;
         pending.put(id, now);
-        // 钓竿专属升级：等级越高咬钩越快（Lv.0 1.2~2.4 秒 → Lv.6 0.4~0.8 秒）
+        // 钓竿专属升级：等级越高咬钩越快（Lv.0 3.0~5.0 秒 → Lv.6 1.1~1.9 秒）
         int lv = plugin.shop.rodLevel(rod);
         int minTicks = MineShop.rodMinTicks(lv), maxTicks = MineShop.rodMaxTicks(lv);
         long delay = minTicks + rnd.nextInt(Math.max(1, maxTicks - minTicks + 1));
@@ -243,35 +292,18 @@ public class MineFishing implements Listener {
             if (start == null) return;
             if (!p.isOnline() || !plugin.voidWorld.worldName.equals(p.getWorld().getName())) return;
             ItemStack held = heldRod(p);
-            if (held == null) return;
+            if (held == null || !plugin.shop.isMineRod(held)) return;
             granted.put(id, System.currentTimeMillis());
             giveCatch(p, plugin.shop.rodLevel(held));
         }, delay);
     }
 
-    /** 主手优先取钓竿，兼容副手与基岩端 */
+    /** 主手优先取钓竿，其次副手（适配基岩端） */
     private ItemStack heldRod(Player p) {
         ItemStack rod = p.getInventory().getItemInMainHand();
         if (rod != null && rod.getType() == Material.FISHING_ROD) return rod;
         rod = p.getInventory().getItemInOffHand();
         return (rod != null && rod.getType() == Material.FISHING_ROD) ? rod : null;
-    }
-
-    /** 把玩家手持的旧钓竿（含原版 64 点耐久）规范到 10 点耐久上限 */
-    private void normalizeHeldRod(Player p) {
-        ItemStack main = p.getInventory().getItemInMainHand();
-        boolean off = main == null || main.getType() != Material.FISHING_ROD;
-        ItemStack rod = off ? p.getInventory().getItemInOffHand() : main;
-        if (rod == null || rod.getType() != Material.FISHING_ROD) return;
-        ItemMeta meta = rod.getItemMeta();
-        if (!(meta instanceof Damageable)) return;
-        int oldMax = MineShop.rodMaxDurability(rod);
-        int oldDmg = ((Damageable) meta).getDamage();
-        MineShop.applyRodDurability(rod);
-        ItemMeta after = rod.getItemMeta();
-        int newMax = MineShop.rodMaxDurability(rod);
-        int newDmg = after instanceof Damageable ? ((Damageable) after).getDamage() : oldDmg;
-        if (oldMax != newMax || oldDmg != newDmg) setHeldRod(p, off, rod);
     }
 
     /** 升级钓竿耐久锁死在最后一格时禁止再钓，提示回铁砧修复 */
@@ -328,16 +360,7 @@ public class MineFishing implements Listener {
         else p.getInventory().setItemInMainHand(rod);
     }
 
-    /** 兼容旧调用：未升级钓竿 */
-    public ItemStack rollCatch() {
-        return rollCatch(0, false);
-    }
-
-    public ItemStack rollCatch(int rodLevel) {
-        return rollCatch(rodLevel, false);
-    }
-
-    /** 按钓竿等级加权抽取渔获，并写入售价加成标记与可带出标记 */
+    /** 按钓竿等级加权抽取渔获，并写入售价加成与矿场专属标记（不可带出） */
     private ItemStack rollCatch(int rodLevel, boolean forceRare) {
         double rareMul = MineShop.rodRareMul(rodLevel);
         double wCommon = 100.0;
@@ -348,7 +371,7 @@ public class MineFishing implements Listener {
                 : (r >= wCommon ? TREASURE : COMMON);
         Material mat = pool[rnd.nextInt(pool.length)];
         int bonus = MineShop.rodBonusOfLevel(rodLevel);
-        double price = plugin.shop.fishPrices.getOrDefault(mat, 10.0) * (1.0 + bonus / 100.0);
+        double price = plugin.shop.fishPrices.getOrDefault(mat, 2.0) * (1.0 + bonus / 100.0);
         ItemStack it = new ItemStack(mat);
         ItemMeta meta = it.getItemMeta();
         if (meta != null) {
@@ -357,21 +380,22 @@ public class MineFishing implements Listener {
                     ChatColor.GOLD + "收购价: " + plugin.shop.fmt(price) + " 积分"
                             + (bonus > 0 ? ChatColor.GREEN + "（钓竿 +" + bonus + "%）" : ""),
                     ChatColor.GRAY + "池塘旁收购桶 / 矿场讲台可卖出",
-                    ChatColor.YELLOW + "点击池塘收购桶一键出售渔获"
+                    ChatColor.YELLOW + "点击池塘收购桶一键出售渔获",
+                    ChatColor.RED + "仅限矿场内流通，离开世界自动清空"
             ));
             meta.setLore(lore);
-            meta.getPersistentDataContainer().set(plugin.shop.SHOP_KEY, PersistentDataType.BYTE, (byte) 1);
+            meta.getPersistentDataContainer().set(plugin.shop.CATCH_KEY, PersistentDataType.BYTE, (byte) 1);
             if (bonus > 0) meta.getPersistentDataContainer().set(plugin.shop.ROD_BONUS_KEY, PersistentDataType.INTEGER, bonus);
             it.setItemMeta(meta);
         }
-        return plugin.shop.markShopItem(it);
+        return it;
     }
 
     /** 按钓竿等级发放 1~6 件渔获，Lv.6 每竿必出一件稀有珍品，并消耗 1 点钓竿耐久 */
     private void giveCatch(Player p, int rodLevel) {
-        normalizeHeldRod(p);
         ItemStack held = heldRod(p);
-        if (held != null && isWornOut(p, held)) return;
+        if (held == null || !plugin.shop.isMineRod(held)) return;
+        if (isWornOut(p, held)) return;
         int[] range = MineShop.rodCountRange(rodLevel);
         int count = range[0] + rnd.nextInt(Math.max(1, range[1] - range[0] + 1));
         String lastName = "";

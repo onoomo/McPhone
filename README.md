@@ -3,10 +3,16 @@
 
 > 本项目为 MC_fuwuqi 的复刻升级版（Kotlin 2.4.20 + Compose Compiler 2.4.20 + AGP 9.5 + Gradle 9.9.1）。
 
-## 目录结构
+## 目录结构（按项目分类）
 
-- `app/` — Android 项目源码（MainActivity、设置页、容器、插件管理等）
-- `plugins/` — 插件资源
+- `McPhone/` — McPhone App 完整 Android 工程与交付物（源码、签名密钥、APK、源码包、bridge 资产、16KB 校验脚本、复刻说明）
+  - `app/` — Android 项目源码（MainActivity、设置页、容器、插件管理等）
+  - `bridge-assets/` — ViaVersion 等桥接资源
+  - `scripts/` — 16KB 页对齐校验脚本
+- `McServerDroid/` — McServerDroid 服务端管理 App 源码
+- `GamblerPaper/` — GamblerPaper 插件源码与成品 jar
+- `RandomMinePaper/` — 随机矿场插件源码、成品 jar 与说明文档
+- `ThirdParty/` — 第三方插件包（Multiverse-Core 等）
 - `javalts/` — 5 个 Java LTS (aarch64) JRE 运行时压缩包，供下载/上传使用
 
 | Java | 文件 |

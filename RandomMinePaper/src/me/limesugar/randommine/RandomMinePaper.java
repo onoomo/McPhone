@@ -193,7 +193,6 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         voidWorld.save(vw);
         shield.save(vw.createSection("isolation"));
         y.set("void-built", getConfig().getBoolean("void-built", false));
-        y.set("void-purge-below-v1", getConfig().getBoolean("void-purge-below-v1", false));
         ConfigurationSection sh = y.createSection("shop");
         shop.save(sh);
         ConfigurationSection bt = y.createSection("bots");
@@ -243,6 +242,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         bots.tick();
         voidWorld.clearMobs(); // 每秒清扫漏网生物（蝙蝠、动物、怪物、坐骑宠物等）
         voidWorld.updateTimerSigns();
+        voidWorld.updateLeaderboard();
         voidWorld.updateGates();
     }
 
@@ -429,8 +429,13 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         if (sub.equals("points")) {
             if (!(s instanceof Player)) { s.sendMessage("仅玩家可查询积分"); return true; }
             Player p = (Player) s;
+            if (!voidWorld.enabled || !voidWorld.worldName.equals(p.getWorld().getName())) {
+                p.sendMessage(TAG + ChatColor.YELLOW + "矿场积分只在虚空矿场世界（" + voidWorld.worldName
+                        + "）有效；外部世界的积分在本世界同样无效，请进入矿场世界后查询");
+                return true;
+            }
             p.sendMessage(TAG + ChatColor.GREEN + "当前矿场积分: " + shop.balance(p)
-                    + ChatColor.GRAY + " (独立积分，不与 GamblerPaper 等插件共享)");
+                    + ChatColor.GRAY + "（仅本世界有效，外部积分在本世界无效，不与其他世界/插件共享）");
             return true;
         }
         if (sub.equals("bot") || sub.equals("botshop")) {
@@ -469,8 +474,6 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
             if (!isAdmin(s)) { s.sendMessage(TAG + ChatColor.RED + "需要 OP 权限"); return true; }
             if (!voidWorld.enabled) { s.sendMessage(TAG + ChatColor.YELLOW + "虚空世界已在 config.yml 关闭"); return true; }
             int n = voidWorld.purgeBelowSurface();
-            getConfig().set("void-purge-below-v1", true);
-            persistConfig();
             s.sendMessage(TAG + ChatColor.GREEN + "草地层以下已物理清空 " + n + " 格方块"
                     + ChatColor.GRAY + "（仅保留中心池塘结构，非 OP 禁止在下方放方块）");
             return true;
@@ -801,8 +804,8 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         s.sendMessage(ChatColor.YELLOW + "/rmine area <1-6> <x1> <y1> <z1> <x2> <y2> <z2>" + ChatColor.GRAY + " 用坐标指定区域");
         s.sendMessage(ChatColor.YELLOW + "/rmine region <1-6> [宽] [高] [深]" + ChatColor.GRAY + " 以站立处中心重设区域");
         s.sendMessage(ChatColor.YELLOW + "/rmine setworld [世界]" + ChatColor.GRAY + " 全部矿场切换世界");
-        s.sendMessage(ChatColor.YELLOW + "/rmine shop score [矿物 积分] | shop build set <物品> <数量> <积分> | shop tool set <工具> <数量> <积分> | shop fish [set 渔获 积分] | shop rod | shop upgrade [rod] | shop list" + ChatColor.GRAY + " 商店管理");
-        s.sendMessage(ChatColor.YELLOW + "/rmine points" + ChatColor.GRAY + " 查看积分；矿场内部入口两侧两座商店（矿物换积分 / 积分换物品）可直接点开");
+        s.sendMessage(ChatColor.YELLOW + "/rmine shop score [矿物 积分] | shop fill set <方块> <每组积分> | shop build set <物品> <数量> <积分> | shop tool set <工具> <数量> <积分> | shop fish [set 渔获 积分] | shop rod | shop upgrade [rod] | shop list" + ChatColor.GRAY + " 商店管理");
+        s.sendMessage(ChatColor.YELLOW + "/rmine points" + ChatColor.GRAY + " 查看积分（仅矿场世界有效，外部积分在本世界无效）；东侧小平台浮空积分榜显示 TOP 5 与我的排名");
         s.sendMessage(ChatColor.YELLOW + "/rmine void" + ChatColor.GRAY + " OP 重建虚空世界并重新布局 6 档");
         s.sendMessage(ChatColor.YELLOW + "/rmine purge" + ChatColor.GRAY + " OP 立即物理清空草地层以下所有方块（保留池塘）");
         s.sendMessage(ChatColor.YELLOW + "/rmine auto | toggle <1-6> | reload" + ChatColor.GRAY + " 全局定时开关 / 启停档位 / 重载");

@@ -8,7 +8,6 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.block.Chest;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.enchantments.Enchantment;
@@ -26,6 +25,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.PlayerInventory;
 
 import java.util.*;
+import java.util.Base64;
 
 /**
  * 矿场自动生成的两座商店：
@@ -51,11 +51,14 @@ public class MineShop implements Listener {
     public static final int MAX_ROD_LEVEL = 6;
     public static final int ROD_MAX_DURABILITY = 10; // 矿场钓竿耐久上限（10 点，每钓一次扣 1 点）
     public static final double ROD_REPAIR_PRICE = 20.0; // 钓竿修复耐久积分
+    public static final double MINE_ROD_PRICE = 1000.0; // 矿场专属钓竿兑换价（仅矿场世界可用）
+    public static final String MINE_ROD_LORE = ChatColor.GOLD + "[矿场专属钓竿]";
+    public static final String BOUND_LORE = ChatColor.AQUA + "[矿场绑定 · 不可带出]";
     private static final String[] ROD_NAMES = {"普通", "灵巧", "幸运", "宝藏", "深渊", "传说", "神话"};
     private static final double[] ROD_PRICES = {0, 60, 140, 280, 520, 900, 1500};
     private static final int[][] ROD_COUNT = {{1, 1}, {1, 1}, {2, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}};
-    private static final int[] ROD_MIN_TICKS = {24, 18, 16, 14, 12, 10, 8};
-    private static final int[] ROD_MAX_TICKS = {48, 36, 30, 26, 22, 18, 16};
+    private static final int[] ROD_MIN_TICKS = {60, 50, 42, 36, 30, 26, 22};
+    private static final int[] ROD_MAX_TICKS = {100, 85, 72, 62, 52, 44, 38};
     private static final double[] ROD_RARE = {1.0, 1.25, 1.6, 2.2, 3.2, 4.5, 7.0};
     private static final int[] ROD_BONUS = {0, 10, 20, 30, 45, 60, 80};
     public static final int[] SLOTS = {
@@ -105,15 +108,24 @@ public class MineShop implements Listener {
     public final NamespacedKey UPGRADE_KEY;
     public final NamespacedKey ROD_KEY;
     public final NamespacedKey ROD_BONUS_KEY;
+    public final NamespacedKey ROD_OWN_KEY;
+    public final NamespacedKey BOUND_KEY;
+    public final NamespacedKey CATCH_KEY;
     public static final String SHOP_LORE = ChatColor.DARK_GRAY + "[矿场商店兑换 · 可带出]";
     public boolean enabled = true;
     /** 矿场与其他世界背包彻底隔离：进入时给外部物品打标，离开时原样保留，不误删 Gambler 等插件物品 */
     public boolean keepOutsideItems = true;
     public final LinkedHashMap<Material, Double> orePrices = new LinkedHashMap<>();
+    /** 矿场填充方块收购价（每组 64 个的积分，如圆石 64 个 = 12 积分） */
+    public final LinkedHashMap<Material, Double> fillPrices = new LinkedHashMap<>();
     public final LinkedHashMap<Material, Double> fishPrices = new LinkedHashMap<>();
     public final LinkedHashMap<Material, BuildEntry> buildItems = new LinkedHashMap<>();
     public final LinkedHashMap<Material, BuildEntry> toolItems = new LinkedHashMap<>();
     public final Map<UUID, Double> localPoints = new HashMap<>();
+    /** 离开矿场时被寄存的矿场绑定工具，再次进入矿场自动归还 */
+    public final Map<UUID, List<ItemStack>> boundStash = new HashMap<>();
+    /** 进入矿场时被寄存的外部随身物品与鞘翅（slot:base64），离开矿场原样归还 */
+    public final Map<UUID, List<String>> outsideStash = new HashMap<>();
     public final Set<UUID> welcomeGiven = new HashSet<>();
     public double welcomePoints = 200;
 
@@ -124,6 +136,9 @@ public class MineShop implements Listener {
         this.UPGRADE_KEY = new NamespacedKey(plugin, "upgrade_level");
         this.ROD_KEY = new NamespacedKey(plugin, "rod_level");
         this.ROD_BONUS_KEY = new NamespacedKey(plugin, "rod_bonus");
+        this.ROD_OWN_KEY = new NamespacedKey(plugin, "rod_exclusive");
+        this.BOUND_KEY = new NamespacedKey(plugin, "void_bound");
+        this.CATCH_KEY = new NamespacedKey(plugin, "mine_catch");
         defaults();
     }
 
@@ -138,21 +153,14 @@ public class MineShop implements Listener {
         return rod.getType().getMaxDurability();
     }
 
-    /** 将钓竿耐久上限规范为 10 点；旧 64 点钓竿按已用比例折算，不凭空回满或报废 */
+    /** 将矿场钓竿耐久上限固定为 10 点，并约束当前损伤值 */
     public static void applyRodDurability(ItemStack rod) {
         if (rod == null || rod.getType() != Material.FISHING_ROD) return;
         ItemMeta meta = rod.getItemMeta();
         if (!(meta instanceof org.bukkit.inventory.meta.Damageable)) return;
         org.bukkit.inventory.meta.Damageable d = (org.bukkit.inventory.meta.Damageable) meta;
-        int oldMax = d.hasMaxDamage() && d.getMaxDamage() > 0 ? d.getMaxDamage() : rod.getType().getMaxDurability();
-        if (oldMax == ROD_MAX_DURABILITY) {
-            if (d.getDamage() > ROD_MAX_DURABILITY - 1) d.setDamage(ROD_MAX_DURABILITY - 1);
-        } else {
-            int used = Math.max(0, d.getDamage());
-            int scaled = oldMax > 0 ? (int) Math.ceil((double) used * ROD_MAX_DURABILITY / oldMax) : 0;
-            d.setDamage(Math.max(0, Math.min(ROD_MAX_DURABILITY - 1, scaled)));
-        }
         d.setMaxDamage(ROD_MAX_DURABILITY);
+        if (d.getDamage() > ROD_MAX_DURABILITY - 1) d.setDamage(ROD_MAX_DURABILITY - 1);
         rod.setItemMeta(meta);
     }
 
@@ -176,6 +184,212 @@ public class MineShop implements Listener {
         if (meta == null) return false;
         if (Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(SHOP_KEY, PersistentDataType.BYTE))) return true;
         return meta.hasLore() && meta.getLore().contains(SHOP_LORE);
+    }
+
+    /** 是否为矿场专属钓竿（仅 minevoid 世界可用，带出后失效） */
+    public boolean isMineRod(ItemStack it) {
+        if (!isFishingRod(it)) return false;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return false;
+        if (Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(ROD_OWN_KEY, PersistentDataType.BYTE))) return true;
+        return meta.hasLore() && meta.getLore().contains(MINE_ROD_LORE);
+    }
+
+    /** 给钓竿补上矿场专属标记与「带出失效」说明，不覆盖等级与附魔 */
+    public ItemStack tagMineRod(ItemStack it) {
+        if (!isFishingRod(it)) return it;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return it;
+        meta.getPersistentDataContainer().set(ROD_OWN_KEY, PersistentDataType.BYTE, (byte) 1);
+        List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+        lore.removeIf(s -> s != null && (s.contains(MINE_ROD_LORE) || s.equals(SHOP_LORE)
+                || s.contains("带出矿场后无法钓鱼")));
+        lore.add(MINE_ROD_LORE);
+        lore.add(ChatColor.RED + "仅限矿场世界使用，带出矿场后无法钓鱼");
+        meta.setLore(lore);
+        it.setItemMeta(meta);
+        return it;
+    }
+
+    /** 新兑换的矿场专属钓竿：Lv.1 灵巧、10 点耐久、专属附魔与世界绑定 */
+    public ItemStack markMineRod(ItemStack it) {
+        if (!isFishingRod(it)) return it;
+        applyRodEnchants(it, 1);
+        applyRodDurability(it);
+        ItemMeta meta = it.getItemMeta();
+        if (meta != null) {
+            meta.getPersistentDataContainer().set(ROD_KEY, PersistentDataType.INTEGER, 1);
+            meta.getPersistentDataContainer().set(ROD_BONUS_KEY, PersistentDataType.INTEGER, rodBonusOfLevel(1));
+            meta.setDisplayName(ChatColor.AQUA + "【矿场专属钓竿 Lv.1】" + rodName(1) + "钓竿");
+            int[] cnt = rodCountRange(1);
+            List<String> lore = new ArrayList<>();
+            lore.add(ChatColor.GRAY + "咬钩加速 · 单次 " + cnt[0] + "~" + cnt[1] + " 件渔获");
+            lore.add(ChatColor.AQUA + "稀有加权 ×" + fmt(rodRareMul(1)) + " · 渔获售价 +" + rodBonusOfLevel(1) + "%");
+            lore.add(ChatColor.GOLD + "[矿场钓竿 Lv.1]");
+            meta.setLore(lore);
+            if (meta instanceof org.bukkit.inventory.meta.Damageable) {
+                ((org.bukkit.inventory.meta.Damageable) meta).setDamage(0);
+            }
+            it.setItemMeta(meta);
+        }
+        markShopItem(it);
+        return tagMineRod(it);
+    }
+
+    /** 是否为矿场绑定工具（离开矿场寄存、进入矿场自动归还） */
+    public boolean isBoundTool(ItemStack it) {
+        if (it == null || it.getType().isAir()) return false;
+        if (isMineRod(it)) return true;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return false;
+        if (Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(BOUND_KEY, PersistentDataType.BYTE))) return true;
+        return meta.hasLore() && meta.getLore().contains(BOUND_LORE);
+    }
+
+    /** 给商店兑换工具打世界绑定标记（离开寄存、进入归还） */
+    public ItemStack markBoundTool(ItemStack it) {
+        if (it == null || it.getType().isAir()) return it;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return it;
+        meta.getPersistentDataContainer().set(BOUND_KEY, PersistentDataType.BYTE, (byte) 1);
+        List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+        lore.removeIf(s -> s != null && (s.equals(BOUND_LORE) || s.equals(SHOP_LORE)));
+        lore.add(BOUND_LORE);
+        meta.setLore(lore);
+        it.setItemMeta(meta);
+        return it;
+    }
+
+    /** 离开矿场：收走所有矿场绑定工具并寄存，返回寄存件数 */
+    public int stashBoundTools(Player p) {
+        UUID id = p.getUniqueId();
+        List<ItemStack> stash = boundStash.computeIfAbsent(id, k -> new ArrayList<>());
+        PlayerInventory inv = p.getInventory();
+        int count = 0;
+        ItemStack[] contents = inv.getContents();
+        for (int i = 0; i < contents.length; i++) {
+            if (isBoundTool(contents[i])) {
+                stash.add(contents[i].clone());
+                inv.setItem(i, null);
+                count++;
+            }
+        }
+        ItemStack[] armor = inv.getArmorContents();
+        for (int i = 0; i < armor.length; i++) {
+            if (isBoundTool(armor[i])) {
+                stash.add(armor[i].clone());
+                armor[i] = null;
+                count++;
+            }
+        }
+        inv.setArmorContents(armor);
+        ItemStack off = inv.getItemInOffHand();
+        if (isBoundTool(off)) {
+            stash.add(off.clone());
+            inv.setItemInOffHand(null);
+            count++;
+        }
+        if (count > 0) {
+            plugin.persistShop();
+            p.sendMessage(plugin.TAG + ChatColor.YELLOW + "矿场工具已寄存 " + count
+                    + " 件（带出无法使用），再次进入矿场自动归还");
+        }
+        return count;
+    }
+
+    /** 进入矿场：自动归还寄存的矿场绑定工具 */
+    public int restoreBoundTools(Player p) {
+        List<ItemStack> stash = boundStash.remove(p.getUniqueId());
+        if (stash == null || stash.isEmpty()) return 0;
+        int restored = 0;
+        for (ItemStack it : stash) {
+            if (it == null || it.getType().isAir()) continue;
+            Map<Integer, ItemStack> left = p.getInventory().addItem(it);
+            if (left.isEmpty()) restored++;
+            else p.getWorld().dropItemNaturally(p.getLocation(), left.values().iterator().next());
+        }
+        plugin.persistShop();
+        if (restored > 0) p.sendMessage(plugin.TAG + ChatColor.GREEN + "已归还在矿场寄存的 "
+                + restored + " 件工具");
+        return restored;
+    }
+
+    /** 进入矿场：寄存来时背包任意物品与身上装备（含鞘翅），按原槽位保存，离开时原样归还 */
+    public int stashOutsideInventory(Player p) {
+        List<String> raw = outsideStash.computeIfAbsent(p.getUniqueId(), k -> new ArrayList<>());
+        PlayerInventory inv = p.getInventory();
+        int count = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack it = inv.getItem(i);
+            if (it == null || it.getType().isAir()) continue;
+            raw.add(i + ":" + Base64.getEncoder().encodeToString(it.serializeAsBytes()));
+            inv.setItem(i, null);
+            count++;
+        }
+        ItemStack[] armor = inv.getArmorContents(); // [靴子, 护腿, 胸甲(鞘翅), 头盔]
+        for (int i = 0; i < armor.length; i++) {
+            ItemStack it = armor[i];
+            if (it == null || it.getType().isAir()) continue;
+            raw.add((36 + i) + ":" + Base64.getEncoder().encodeToString(it.serializeAsBytes()));
+            armor[i] = null;
+            count++;
+        }
+        inv.setArmorContents(armor);
+        ItemStack off = inv.getItemInOffHand();
+        if (off != null && !off.getType().isAir()) {
+            raw.add("40:" + Base64.getEncoder().encodeToString(off.serializeAsBytes()));
+            inv.setItemInOffHand(null);
+            count++;
+        }
+        if (count > 0) {
+            plugin.persistShop();
+            p.sendMessage(plugin.TAG + ChatColor.YELLOW + "进入矿场：来时背包 "
+                    + count + " 件物品（含装备/鞘翅）已寄存，离开矿场时原样归还");
+        }
+        return count;
+    }
+
+    /** 离开矿场：把进入时寄存的背包物品与鞘翅按原槽位归还 */
+    public int restoreOutsideInventory(Player p) {
+        List<String> raw = outsideStash.remove(p.getUniqueId());
+        if (raw == null || raw.isEmpty()) return 0;
+        PlayerInventory inv = p.getInventory();
+        int restored = 0;
+        for (String entry : raw) {
+            int sep = entry.indexOf(':');
+            if (sep < 0) continue;
+            int slot;
+            ItemStack it;
+            try {
+                slot = Integer.parseInt(entry.substring(0, sep));
+                it = ItemStack.deserializeBytes(Base64.getDecoder().decode(entry.substring(sep + 1)));
+            } catch (Exception ignored) { continue; }
+            if (it == null || it.getType().isAir()) continue;
+            boolean placed = false;
+            if (slot >= 0 && slot < 36) {
+                ItemStack cur = inv.getItem(slot);
+                if (cur == null || cur.getType().isAir()) { inv.setItem(slot, it); placed = true; }
+            } else if (slot >= 36 && slot < 40) {
+                ItemStack[] armor = inv.getArmorContents();
+                int ai = slot - 36;
+                if (armor[ai] == null || armor[ai].getType().isAir()) {
+                    armor[ai] = it; inv.setArmorContents(armor); placed = true;
+                }
+            } else if (slot == 40) {
+                ItemStack cur = inv.getItemInOffHand();
+                if (cur == null || cur.getType().isAir()) { inv.setItemInOffHand(it); placed = true; }
+            }
+            if (!placed) {
+                Map<Integer, ItemStack> left = inv.addItem(it);
+                if (left.isEmpty()) placed = true;
+                else p.getWorld().dropItemNaturally(p.getLocation(), left.values().iterator().next());
+            }
+            if (placed) restored++;
+        }
+        plugin.persistShop();
+        if (restored > 0) p.sendMessage(plugin.TAG + ChatColor.GREEN + "已归还进入矿场时寄存的 "
+                + restored + " 件物品与鞘翅");
+        return restored;
     }
 
     /** 外部世界带入的物品（含 Gambler 道具）打隐藏标记，离开时原样带走 */
@@ -206,6 +420,7 @@ public class MineShop implements Listener {
     }
 
     private boolean canKeepOnLeave(ItemStack it) {
+        if (isCatchItem(it)) return false; // 渔获仅限矿场内部流通，离场清空
         return isShopItem(it) || (keepOutsideItems && isOutsideItem(it));
     }
 
@@ -256,27 +471,42 @@ public class MineShop implements Listener {
             else p = 50; // 钻石块 / 绿宝石块
             orePrices.put(m, p);
         }
+        fillPrices.clear();
+        fillPrices.put(Material.COBBLESTONE, 12.0);
+        fillPrices.put(Material.STONE, 12.0);
+        fillPrices.put(Material.DEEPSLATE, 14.0);
+        fillPrices.put(Material.BASALT, 14.0);
+        fillPrices.put(Material.NETHERRACK, 10.0);
+        fillPrices.put(Material.TUFF, 10.0);
+        fillPrices.put(Material.DIORITE, 10.0);
+        fillPrices.put(Material.ANDESITE, 10.0);
+        fillPrices.put(Material.GRANITE, 10.0);
+        fillPrices.put(Material.CALCITE, 10.0);
+        fillPrices.put(Material.DIRT, 8.0);
+        fillPrices.put(Material.GRAVEL, 10.0);
+        fillPrices.put(Material.SAND, 10.0);
+        fillPrices.put(Material.SANDSTONE, 12.0);
         fishPrices.clear();
-        fishPrices.put(Material.COD, 8.0);
-        fishPrices.put(Material.SALMON, 10.0);
-        fishPrices.put(Material.TROPICAL_FISH, 12.0);
-        fishPrices.put(Material.PUFFERFISH, 14.0);
-        fishPrices.put(Material.PRISMARINE_SHARD, 10.0);
-        fishPrices.put(Material.RAW_IRON, 4.0);
-        fishPrices.put(Material.LAPIS_LAZULI, 6.0);
-        fishPrices.put(Material.QUARTZ, 6.0);
-        fishPrices.put(Material.AMETHYST_SHARD, 6.0);
-        fishPrices.put(Material.RAW_GOLD, 6.0);
-        fishPrices.put(Material.NAME_TAG, 18.0);
-        fishPrices.put(Material.SADDLE, 20.0);
-        fishPrices.put(Material.NAUTILUS_SHELL, 25.0);
-        fishPrices.put(Material.GOLDEN_APPLE, 25.0);
-        fishPrices.put(Material.DIAMOND, 12.0);
-        fishPrices.put(Material.EMERALD, 12.0);
-        fishPrices.put(Material.TOTEM_OF_UNDYING, 60.0);
-        fishPrices.put(Material.HEART_OF_THE_SEA, 80.0);
-        fishPrices.put(Material.ENCHANTED_GOLDEN_APPLE, 100.0);
-        fishPrices.put(Material.ELYTRA, 120.0);
+        fishPrices.put(Material.COD, 1.0);
+        fishPrices.put(Material.SALMON, 1.5);
+        fishPrices.put(Material.TROPICAL_FISH, 2.0);
+        fishPrices.put(Material.PUFFERFISH, 2.0);
+        fishPrices.put(Material.PRISMARINE_SHARD, 2.0);
+        fishPrices.put(Material.RAW_IRON, 1.5);
+        fishPrices.put(Material.LAPIS_LAZULI, 2.0);
+        fishPrices.put(Material.QUARTZ, 2.0);
+        fishPrices.put(Material.AMETHYST_SHARD, 2.0);
+        fishPrices.put(Material.RAW_GOLD, 2.0);
+        fishPrices.put(Material.NAME_TAG, 4.0);
+        fishPrices.put(Material.SADDLE, 5.0);
+        fishPrices.put(Material.NAUTILUS_SHELL, 5.0);
+        fishPrices.put(Material.GOLDEN_APPLE, 6.0);
+        fishPrices.put(Material.DIAMOND, 6.0);
+        fishPrices.put(Material.EMERALD, 6.0);
+        fishPrices.put(Material.TOTEM_OF_UNDYING, 10.0);
+        fishPrices.put(Material.HEART_OF_THE_SEA, 12.0);
+        fishPrices.put(Material.ENCHANTED_GOLDEN_APPLE, 15.0);
+        fishPrices.put(Material.ELYTRA, 18.0);
         buildItems.clear();
         addBuild(Material.STONE, 64, 8);
         addBuild(Material.COBBLESTONE, 64, 6);
@@ -326,7 +556,7 @@ public class MineShop implements Listener {
         addTool(Material.SHEARS, 1, 15);
         addTool(Material.BUCKET, 1, 20);
         addTool(Material.WATER_BUCKET, 1, 30);
-        addTool(Material.FISHING_ROD, 1, 50);
+        addTool(Material.FISHING_ROD, 1, MINE_ROD_PRICE);
         addTool(Material.SHIELD, 1, 45);
         addTool(Material.ELYTRA, 1, 400);
         addTool(Material.TOTEM_OF_UNDYING, 1, 300);
@@ -339,6 +569,7 @@ public class MineShop implements Listener {
 
     private void addTool(Material tool, int amount, double price) {
         if (tool == null || !tool.isItem()) return;
+        if (tool == Material.FISHING_ROD) price = MINE_ROD_PRICE; // 专属钓竿固定 1000 积分
         toolItems.put(tool, new BuildEntry(Math.max(1, amount), Math.max(0, price)));
     }
 
@@ -354,6 +585,15 @@ public class MineShop implements Listener {
                 if (Mine.ALL_MINERALS.contains(m)) {
                     orePrices.put(m, ps.getDouble(key));
                 }
+            }
+        }
+        ConfigurationSection fp = s.getConfigurationSection("fill-prices");
+        if (fp != null) {
+            fillPrices.clear();
+            for (String key : fp.getKeys(false)) {
+                Material m = Material.matchMaterial(key.toUpperCase(Locale.ROOT));
+                double price = fp.getDouble(key);
+                if (m != null && m.isItem() && price > 0) fillPrices.put(m, price);
             }
         }
         ConfigurationSection fs = s.getConfigurationSection("fish-prices");
@@ -388,6 +628,9 @@ public class MineShop implements Listener {
                         Math.max(1, e.getInt("amount", 1)),
                         Math.max(0, e.getDouble("price", 30))));
             }
+            // 矿场专属钓竿固定 1000 积分，禁止通过配置改价
+            BuildEntry rod = toolItems.get(Material.FISHING_ROD);
+            if (rod != null) rod.price = MINE_ROD_PRICE;
         }
         keepOutsideItems = s.getBoolean("keep-outside-items", true);
         welcomePoints = s.getDouble("welcome-points", 200);
@@ -404,6 +647,31 @@ public class MineShop implements Listener {
                 try { localPoints.put(UUID.fromString(key), pts.getDouble(key)); } catch (Exception ignored) {}
             }
         }
+        boundStash.clear();
+        ConfigurationSection stashSec = s.getConfigurationSection("bound-stash");
+        if (stashSec != null) {
+            for (String key : stashSec.getKeys(false)) {
+                List<String> raw = stashSec.getStringList(key);
+                if (raw.isEmpty()) continue;
+                List<ItemStack> items = new ArrayList<>();
+                for (String b64 : raw) {
+                    try { items.add(ItemStack.deserializeBytes(Base64.getDecoder().decode(b64))); }
+                    catch (Exception ignored) {}
+                }
+                if (!items.isEmpty()) {
+                    try { boundStash.put(UUID.fromString(key), items); } catch (Exception ignored) {}
+                }
+            }
+        }
+        outsideStash.clear();
+        ConfigurationSection outSec = s.getConfigurationSection("outside-stash");
+        if (outSec != null) {
+            for (String key : outSec.getKeys(false)) {
+                List<String> raw = outSec.getStringList(key);
+                if (raw.isEmpty()) continue;
+                try { outsideStash.put(UUID.fromString(key), new ArrayList<>(raw)); } catch (Exception ignored) {}
+            }
+        }
     }
 
     public void save(ConfigurationSection s) {
@@ -411,6 +679,10 @@ public class MineShop implements Listener {
         s.set("ore-prices", null);
         for (Map.Entry<Material, Double> e : orePrices.entrySet()) {
             s.set("ore-prices." + e.getKey().name(), e.getValue());
+        }
+        s.set("fill-prices", null);
+        for (Map.Entry<Material, Double> e : fillPrices.entrySet()) {
+            s.set("fill-prices." + e.getKey().name(), e.getValue());
         }
         s.set("fish-prices", null);
         for (Map.Entry<Material, Double> e : fishPrices.entrySet()) {
@@ -435,6 +707,21 @@ public class MineShop implements Listener {
         s.set("local-points", null);
         for (Map.Entry<UUID, Double> e : localPoints.entrySet()) {
             s.set("local-points." + e.getKey(), e.getValue());
+        }
+        s.set("bound-stash", null);
+        for (Map.Entry<UUID, List<ItemStack>> e : boundStash.entrySet()) {
+            if (e.getValue() == null || e.getValue().isEmpty()) continue;
+            List<String> raw = new ArrayList<>();
+            for (ItemStack it : e.getValue()) {
+                if (it == null || it.getType().isAir()) continue;
+                raw.add(Base64.getEncoder().encodeToString(it.serializeAsBytes()));
+            }
+            if (!raw.isEmpty()) s.set("bound-stash." + e.getKey(), raw);
+        }
+        s.set("outside-stash", null);
+        for (Map.Entry<UUID, List<String>> e : outsideStash.entrySet()) {
+            if (e.getValue() == null || e.getValue().isEmpty()) continue;
+            s.set("outside-stash." + e.getKey(), e.getValue());
         }
     }
 
@@ -563,16 +850,18 @@ public class MineShop implements Listener {
 
     // ==================== 积分（矿场完全独立，不与任何外部插件共享） ====================
 
-    public boolean hasGambler() {
-        return false; // 矿场积分与 GamblerPaper 团队钱包彻底隔离
+    /** 积分仅在虚空矿场世界生效：外部世界与外部插件的积分在此世界一概无效 */
+    private boolean inMineWorld(Player p) {
+        return p != null && plugin.voidWorld.enabled
+                && plugin.voidWorld.worldName.equals(p.getWorld().getName());
     }
 
     public double balance(Player p) {
-        return localPoints.getOrDefault(p.getUniqueId(), 0.0);
+        return inMineWorld(p) ? localPoints.getOrDefault(p.getUniqueId(), 0.0) : 0.0;
     }
 
     public void addPoints(Player p, double amount, String reason) {
-        if (amount <= 0) return;
+        if (amount <= 0 || !inMineWorld(p)) return;
         localPoints.merge(p.getUniqueId(), amount, Double::sum);
         p.sendMessage(plugin.TAG + ChatColor.GREEN + "+" + fmt(amount) + " 矿场积分"
                 + ChatColor.GRAY + "（" + reason + "，当前 " + fmt(balance(p)) + "）");
@@ -580,6 +869,10 @@ public class MineShop implements Listener {
 
     public boolean spendPoints(Player p, double amount) {
         if (amount <= 0) return true;
+        if (!inMineWorld(p)) {
+            p.sendMessage(plugin.TAG + ChatColor.RED + "矿场积分只在虚空矿场世界有效");
+            return false;
+        }
         double cur = localPoints.getOrDefault(p.getUniqueId(), 0.0);
         if (cur < amount) {
             p.sendMessage(plugin.TAG + ChatColor.RED + "矿场积分不足，需要 " + fmt(amount)
@@ -662,13 +955,13 @@ public class MineShop implements Listener {
             Material fish = e.getCurrentItem().getType();
             Double base = fishPrices.get(fish);
             if (base == null) return;
-            ItemStack sample = firstOf(p, fish);
+            ItemStack sample = firstCatchOf(p, fish);
             if (sample == null) {
                 p.sendMessage(plugin.TAG + ChatColor.RED + "背包里没有 " + MineFishing.cn(fish));
                 return;
             }
             double price = bonusPrice(sample, base);
-            if (!takeOne(p, fish)) return;
+            if (!takeOneCatch(p, fish)) return;
             addPoints(p, price, "池塘出售 " + MineFishing.cn(fish)
                     + (rodBonus(sample) > 0 ? "（钓竿加成 +" + rodBonus(sample) + "%）" : ""));
             openFish(p);
@@ -690,7 +983,9 @@ public class MineShop implements Listener {
             giveItems(p, tool, en.amount);
             p.sendMessage(plugin.TAG + ChatColor.GREEN + "兑换成功：消耗 " + fmt(en.price)
                     + " 积分 → 获得 " + Mine.cnName(tool) + " ×" + en.amount
-                    + ChatColor.GRAY + "（可带出矿场）");
+                    + (tool == Material.FISHING_ROD
+                    ? ChatColor.RED + "（矿场专属，带出世界后无法钓鱼）"
+                    : ChatColor.GRAY + "（可带出矿场）"));
             openTool(p);
             return;
         }
@@ -715,6 +1010,10 @@ public class MineShop implements Listener {
             BuildEntry en = toolItems.get(tool);
             if (en == null) return;
             if (e.isRightClick()) {
+                if (tool == Material.FISHING_ROD) {
+                    p.sendMessage(plugin.TAG + ChatColor.RED + "矿场专属钓竿为必备商品，不可下架");
+                    return;
+                }
                 toolItems.remove(tool);
                 p.sendMessage(plugin.TAG + ChatColor.YELLOW + "已下架工具: " + Mine.cnName(tool));
             } else {
@@ -733,12 +1032,18 @@ public class MineShop implements Listener {
             if (slot == 6) { openGuide(p); return; }
             if (slot == 45) {
                 int sold = sellAll(p, m);
-                if (sold == 0) p.sendMessage(plugin.TAG + ChatColor.YELLOW + "背包里没有可兑换的矿物");
-                else p.sendMessage(plugin.TAG + ChatColor.GREEN + "已出售 " + sold + " 个矿物");
+                if (sold == 0) p.sendMessage(plugin.TAG + ChatColor.YELLOW + "背包里没有可兑换的矿物 / 渔获 / 填充物");
+                else p.sendMessage(plugin.TAG + ChatColor.GREEN + "已出售 " + sold + " 个矿物 / 渔获 / 填充物");
                 openScore(p, m);
                 return;
             }
+            if (e.getCurrentItem() == null) return;
             Material clicked = e.getCurrentItem().getType();
+            if (fillPrices.containsKey(clicked)) {
+                sellFillOne(p, clicked);
+                openScore(p, m);
+                return;
+            }
             Material ore = Mine.toMineral(clicked);
             if (ore == null || !orePrices.containsKey(ore)) return;
             if (!takeOne(p, clicked)) {
@@ -823,36 +1128,81 @@ public class MineShop implements Listener {
         for (Map.Entry<Material, Double> e : orePrices.entrySet()) {
             Material ore = e.getKey();
             done.add(ore);
-            double[] r = takeAndValue(p, ore, e.getValue());
+            double[] r = takeAndValue(p, ore, e.getValue(), false);
             sold += (int) r[0];
             total += r[1];
         }
-        // 池塘渔获一起结算（与矿物同价的按矿物价，不重复扣；升级钓竿渔获带售价加成）
+        // 池塘渔获按渔获价单独结算（与矿物同 material 时按渔获标记区分，钓竿加成生效）
         for (Map.Entry<Material, Double> e : fishPrices.entrySet()) {
             Material fish = e.getKey();
-            if (done.contains(fish)) continue;
-            double[] r = takeAndValue(p, fish, e.getValue());
+            double[] r = takeAndValue(p, fish, e.getValue(), true);
             sold += (int) r[0];
             total += r[1];
         }
-        // 兼容精准采集挖出的矿石方块：按对应矿物单价一起结算
+        // 精准采集挖出的矿石方块：按对应矿物单价一起结算
         for (Material block : Mine.ALL_ORES) {
             Material ore = Mine.toMineral(block);
             if (ore == null || !orePrices.containsKey(ore)) continue;
-            double[] r = takeAndValue(p, block, orePrices.get(ore));
+            double[] r = takeAndValue(p, block, orePrices.get(ore), false);
             sold += (int) r[0];
             total += r[1];
         }
-        if (total > 0) addPoints(p, total, "矿场批量出售 " + sold + " 个矿物/渔获");
+        // 6 档矿场填充方块按「每组 64 个」计价一起结算（不误收商店兑换/外部带入物品）
+        for (Map.Entry<Material, Double> e : fillPrices.entrySet()) {
+            double[] r = takeFillAndValue(p, e.getKey(), e.getValue());
+            sold += (int) r[0];
+            total += r[1];
+        }
+        if (total > 0) addPoints(p, total, "矿场批量出售 " + sold + " 个矿物/渔获/填充物");
         return sold;
     }
 
-    /** 池塘收购桶：一键出售背包内全部矿场渔获 */
+    /** 出售背包内某一种矿场填充方块（按每组 64 个计价，不误收商店兑换物） */
+    private void sellFillOne(Player p, Material mat) {
+        Double group = fillPrices.get(mat);
+        if (group == null) return;
+        double[] r = takeFillAndValue(p, mat, group);
+        int n = (int) r[0];
+        if (n == 0) {
+            p.sendMessage(plugin.TAG + ChatColor.YELLOW + "背包里没有可出售的 " + Mine.cnName(mat));
+            return;
+        }
+        addPoints(p, r[1], "矿场出售 " + Mine.cnName(mat) + " ×" + n);
+        p.sendMessage(plugin.TAG + ChatColor.GREEN + "已出售 " + Mine.cnName(mat) + " ×" + n
+                + ChatColor.GRAY + "（64 个 = " + fmt(group) + " 积分）→ "
+                + ChatColor.GOLD + "+" + fmt(r[1]) + " 积分");
+    }
+
+    /** 仅移除矿内挖到的无标记填充方块，按 数量 / 64 × 每组价格 结算，返回 [件数, 总积分] */
+    private double[] takeFillAndValue(Player p, Material mat, double groupPrice) {
+        int n = 0;
+        PlayerInventory inv = p.getInventory();
+        ItemStack[] contents = inv.getContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack it = contents[i];
+            if (it == null || it.getType() != mat || it.getAmount() <= 0) continue;
+            if (isShopItem(it) || isOutsideItem(it) || isCatchItem(it)) continue;
+            n += it.getAmount();
+            inv.setItem(i, null);
+        }
+        double total = n * groupPrice / 64.0;
+        return new double[]{n, total};
+    }
+
+    /** 矿场渔获：仅限矿场内出售/使用，离开世界直接清空，不可带出 */
+    public boolean isCatchItem(ItemStack it) {
+        if (it == null || it.getType().isAir()) return false;
+        ItemMeta meta = it.getItemMeta();
+        if (meta == null) return false;
+        return Byte.valueOf((byte) 1).equals(meta.getPersistentDataContainer().get(CATCH_KEY, PersistentDataType.BYTE));
+    }
+
+    /** 池塘收购桶：一键出售背包内全部矿场渔获（只收带渔获标记的物品） */
     private int sellFish(Player p) {
         int sold = 0;
         double total = 0;
         for (Map.Entry<Material, Double> e : fishPrices.entrySet()) {
-            double[] r = takeAndValue(p, e.getKey(), e.getValue());
+            double[] r = takeAndValue(p, e.getKey(), e.getValue(), true);
             sold += (int) r[0];
             total += r[1];
         }
@@ -860,12 +1210,13 @@ public class MineShop implements Listener {
         return sold;
     }
 
-    /** 逐件取出背包内指定物品，按钓竿升级加成结算，返回 [件数, 总积分] */
-    private double[] takeAndValue(Player p, Material mat, double basePrice) {
+    /** 逐件取出背包内指定物品，按钓竿升级加成结算；catchOnly=true 只收矿场渔获，false 只收矿物/方块，返回 [件数, 总积分] */
+    private double[] takeAndValue(Player p, Material mat, double basePrice, boolean catchOnly) {
         int n = 0;
         double total = 0;
         for (ItemStack it : p.getInventory().getContents()) {
-            if (it == null || it.getType() != mat) continue;
+            if (it == null || it.getType() != mat || it.getAmount() <= 0) continue;
+            if (isCatchItem(it) != catchOnly) continue;
             while (it.getAmount() > 0) {
                 total += bonusPrice(it, basePrice);
                 it.setAmount(it.getAmount() - 1);
@@ -888,11 +1239,25 @@ public class MineShop implements Listener {
         return base * (1.0 + rodBonus(it) / 100.0);
     }
 
-    private ItemStack firstOf(Player p, Material mat) {
+    /** 找一件带渔获标记的指定物品 */
+    private ItemStack firstCatchOf(Player p, Material mat) {
         for (ItemStack it : p.getInventory().getContents()) {
-            if (it != null && it.getType() == mat && it.getAmount() > 0) return it;
+            if (it != null && it.getType() == mat && it.getAmount() > 0 && isCatchItem(it)) return it;
         }
         return null;
+    }
+
+    private boolean takeOneCatch(Player p, Material mat) {
+        PlayerInventory inv = p.getInventory();
+        for (int i = 0; i < inv.getContents().length; i++) {
+            ItemStack it = inv.getContents()[i];
+            if (it != null && it.getType() == mat && it.getAmount() > 0 && isCatchItem(it)) {
+                it.setAmount(it.getAmount() - 1);
+                inv.setItem(i, it.getAmount() > 0 ? it : null);
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean takeOne(Player p, Material mat) {
@@ -905,10 +1270,6 @@ public class MineShop implements Listener {
         return false;
     }
 
-    private boolean hasItems(Player p, Material mat, int need) {
-        return count(p, mat) >= need;
-    }
-
     private int count(Player p, Material mat) {
         int n = 0;
         for (ItemStack it : p.getInventory().getContents())
@@ -916,18 +1277,33 @@ public class MineShop implements Listener {
         return n;
     }
 
-    private void takeItems(Player p, Material mat, int need) {
+    /** 统计背包内带渔获标记的指定物品数量 */
+    private int countCatch(Player p, Material mat) {
+        int n = 0;
+        for (ItemStack it : p.getInventory().getContents()) {
+            if (it != null && it.getType() == mat && isCatchItem(it)) n += it.getAmount();
+        }
+        return n;
+    }
+
+    /** 统计背包内矿内挖到的无标记方块数量（排除商店兑换物与外部带入物） */
+    private int countUnbound(Player p, Material mat) {
+        int n = 0;
         for (ItemStack it : p.getInventory().getContents()) {
             if (it == null || it.getType() != mat) continue;
-            int take = Math.min(need, it.getAmount());
-            it.setAmount(it.getAmount() - take);
-            need -= take;
-            if (need <= 0) return;
+            if (isShopItem(it) || isOutsideItem(it) || isCatchItem(it)) continue;
+            n += it.getAmount();
         }
+        return n;
     }
 
     private void giveItems(Player p, Material mat, int amount) {
-        ItemStack stack = markShopItem(new ItemStack(mat, amount));
+        ItemStack stack = new ItemStack(mat, amount);
+        if (mat == Material.FISHING_ROD) markMineRod(stack);
+        else {
+            markShopItem(stack);
+            if (toolItems.containsKey(mat)) markBoundTool(stack);
+        }
         Map<Integer, ItemStack> left = p.getInventory().addItem(stack);
         if (!left.isEmpty()) {
             p.getWorld().dropItemNaturally(p.getLocation(), left.values().iterator().next());
@@ -1009,8 +1385,8 @@ public class MineShop implements Listener {
                 ChatColor.GRAY + "两座商店在矿场内部入口两侧；6 条草路中间显示刷新倒计时",
                 ChatColor.GRAY + "中心金块上的按钮点击返回主世界，旁边锻造台是工具商店",
                 ChatColor.RED + "非管理员只能在 1-6 档矿场范围内挖掘/放置，范围外结构受保护",
-                ChatColor.GREEN + "进入矿场: 随身物品与外部插件道具保留",
-                ChatColor.YELLOW + "离开矿场: 矿内挖到的普通物品清空，商店兑换物与外部带入物品保留",
+                ChatColor.GREEN + "进入矿场: 来时背包任意物品与鞘翅寄存，出世界原样归还",
+                ChatColor.YELLOW + "离开矿场: 商店工具寄存，矿内普通物品清空，归还来时背包与鞘翅",
                 ChatColor.GRAY + "积分与钱包完全独立，不与 GamblerPaper 等插件共享"));
         inv.setItem(33, item(MineBot.BOT_BLOCK, ChatColor.AQUA + "11. 矿场机器人（1-8 级）",
                 ChatColor.WHITE + "木桶商店 →「矿场机器人」或 /rmine bot [1-6]",
@@ -1042,12 +1418,12 @@ public class MineShop implements Listener {
         border(inv);
         inv.setItem(4, item(Material.GOLD_BLOCK, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
                 ChatColor.GRAY + "矿场独立积分 · 与 GamblerPaper 钱包完全隔离",
-                ChatColor.YELLOW + "怎么获得积分: 挖矿卖矿，或中心池塘钓鱼卖渔获",
-                ChatColor.GRAY + "一键出售会同时结算背包里的矿物与渔获"));
+                ChatColor.YELLOW + "怎么获得积分: 挖矿卖矿 / 卖填充物，或中心池塘钓鱼卖渔获",
+                ChatColor.GRAY + "一键出售会同时结算背包里的矿物、渔获与矿场填充物"));
         inv.setItem(6, item(Material.BOOK, ChatColor.AQUA + "怎么获得 · 玩法说明",
                 ChatColor.GRAY + "矿场 / 矿物 / 积分 / 物品 / 管理杖获取方式"));
-        inv.setItem(45, item(Material.EMERALD_BLOCK, ChatColor.GREEN + "一键出售背包全部矿物与渔获",
-                ChatColor.GRAY + "按下方单价结算"));
+        inv.setItem(45, item(Material.EMERALD_BLOCK, ChatColor.GREEN + "一键出售背包全部矿物 / 渔获 / 填充物",
+                ChatColor.GRAY + "按下方单价结算，渔获不可带出矿场"));
         inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
         int i = 0;
         for (Map.Entry<Material, Double> e : orePrices.entrySet()) {
@@ -1058,6 +1434,14 @@ public class MineShop implements Listener {
                     ChatColor.GOLD + "单价: " + fmt(e.getValue()) + " 积分",
                     ChatColor.WHITE + "背包: " + count(p, ore) + " 个",
                     ChatColor.YELLOW + "点击出售 1 个"));
+        }
+        for (Map.Entry<Material, Double> e : fillPrices.entrySet()) {
+            if (i >= SLOTS.length) break;
+            Material fill = e.getKey();
+            inv.setItem(SLOTS[i++], item(fill, ChatColor.AQUA + Mine.cnName(fill) + ChatColor.GRAY + "（矿场填充物）",
+                    ChatColor.GOLD + "每组 64 个: " + fmt(e.getValue()) + " 积分",
+                    ChatColor.WHITE + "背包: " + countUnbound(p, fill) + " 个",
+                    ChatColor.YELLOW + "点击出售全部"));
         }
         p.openInventory(inv);
     }
@@ -1161,7 +1545,8 @@ public class MineShop implements Listener {
         border(inv);
         inv.setItem(4, item(Material.CAULDRON, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
                 ChatColor.GRAY + "手持钓竿在中心池塘抛竿，钓到渔获后在此卖出",
-                ChatColor.YELLOW + "矿场讲台也可一键出售矿物 + 渔获"));
+                ChatColor.RED + "渔获仅限矿场内流通，离开世界自动清空",
+                ChatColor.YELLOW + "矿场讲台也可一键出售矿物 + 填充物 + 渔获"));
         inv.setItem(45, item(Material.EMERALD_BLOCK, ChatColor.GREEN + "一键出售背包全部渔获",
                 ChatColor.GRAY + "按下方单价结算"));
         inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
@@ -1172,7 +1557,7 @@ public class MineShop implements Listener {
             inv.setItem(SLOTS[i++], item(fish, ChatColor.AQUA + "【渔获】" + MineFishing.cn(fish),
                     ChatColor.GRAY + fish.name(),
                     ChatColor.GOLD + "收购价: " + fmt(e.getValue()) + " 积分",
-                    ChatColor.WHITE + "背包: " + count(p, fish) + " 个",
+                    ChatColor.WHITE + "背包: " + countCatch(p, fish) + " 个",
                     ChatColor.YELLOW + "点击出售 1 个"));
         }
         p.openInventory(inv);
@@ -1191,7 +1576,7 @@ public class MineShop implements Listener {
         border(inv);
         inv.setItem(4, item(Material.ANVIL, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
                 ChatColor.GRAY + "手持工具点中央升级按钮，逐级提升材质与附魔",
-                ChatColor.GRAY + "最高 Lv.5 神话 · 升级工具带可带出标记"));
+                ChatColor.GRAY + "最高 Lv.5 神话 · 仅限矿场世界使用，带出自动寄存"));
         inv.setItem(6, item(Material.SMITHING_TABLE, ChatColor.AQUA + "返回工具商店",
                 ChatColor.GRAY + "用积分兑换新工具"));
         inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
@@ -1257,6 +1642,10 @@ public class MineShop implements Listener {
             p.sendMessage(plugin.TAG + ChatColor.RED + "请手持可升级的工具（镐 / 斧 / 铲 / 剑 / 弓等）");
             return;
         }
+        if (!isBoundTool(hand)) {
+            p.sendMessage(plugin.TAG + ChatColor.RED + "只能升级矿场商店兑换的工具，外部工具无法在此升级");
+            return;
+        }
         int lv = upgradeLevel(hand);
         if (lv >= MAX_UPGRADE_LEVEL) {
             p.sendMessage(plugin.TAG + ChatColor.YELLOW + "这件工具已经是满级 Lv.5 神话");
@@ -1283,11 +1672,12 @@ public class MineShop implements Listener {
             }
             out.setItemMeta(meta);
         }
-        markShopItem(out); // 升级工具可带出矿场
+        markShopItem(out);
+        markBoundTool(out); // 升级工具仍绑定矿场世界，离开寄存、进入归还
         p.getInventory().setItemInMainHand(out);
         p.sendMessage(plugin.TAG + ChatColor.GREEN + "升级成功：" + Mine.cnName(out.getType())
                 + " → Lv." + next + " " + upgradeName(next)
-                + ChatColor.GRAY + "（消耗 " + fmt(price) + " 积分，可带出矿场）");
+                + ChatColor.GRAY + "（消耗 " + fmt(price) + " 积分，仅限矿场世界使用）");
     }
 
     public int upgradeLevel(ItemStack it) {
@@ -1398,25 +1788,13 @@ public class MineShop implements Listener {
         return it != null && it.getType() == Material.FISHING_ROD;
     }
 
-    /** 读取钓竿专属等级（PDC 优先，兼容旧 lore 文本） */
+    /** 读取钓竿专属等级（从 PDC 持久化标记读取） */
     public int rodLevel(ItemStack it) {
         if (!isFishingRod(it)) return 0;
         ItemMeta meta = it.getItemMeta();
         if (meta == null) return 0;
         Integer v = meta.getPersistentDataContainer().get(ROD_KEY, PersistentDataType.INTEGER);
-        if (v != null) return Math.max(0, Math.min(MAX_ROD_LEVEL, v));
-        if (meta.hasLore()) {
-            for (String line : meta.getLore()) {
-                if (line != null && line.contains("[矿场钓竿 Lv.")) {
-                    try {
-                        String num = line.substring(line.indexOf("[矿场钓竿 Lv.") + "[矿场钓竿 Lv.".length());
-                        int end = num.indexOf(']');
-                        if (end > 0) return Math.max(0, Math.min(MAX_ROD_LEVEL, Integer.parseInt(num.substring(0, end).trim())));
-                    } catch (Exception ignored) {}
-                }
-            }
-        }
-        return 0;
+        return v == null ? 0 : Math.max(0, Math.min(MAX_ROD_LEVEL, v));
     }
 
     /** 规范主手钓竿为 10 点耐久上限，保证界面显示与实际一致 */
@@ -1435,19 +1813,20 @@ public class MineShop implements Listener {
                 ChatColor.AQUA + "✦ 钓竿专属升级 · Lv.1 ~ Lv.6");
         border(inv);
         inv.setItem(4, item(Material.FISHING_ROD, ChatColor.GREEN + "当前积分: " + fmt(balance(p)),
-                ChatColor.GRAY + "手持钓竿逐级强化：咬钩更快、一次多钓、稀有加权、渔获加价",
-                ChatColor.GOLD + "最高 Lv.6 神话 · 升级钓竿带可带出标记",
+                ChatColor.GRAY + "手持矿场专属钓竿逐级强化：咬钩更快、一次多钓、稀有加权、渔获加价",
+                ChatColor.GOLD + "最高 Lv.6 神话 · 仅限矿场世界使用，带出后无法钓鱼",
                 ChatColor.AQUA + "钓竿耐久上限 " + ROD_MAX_DURABILITY + " 点，每钓一次消耗 1 点"));
         inv.setItem(6, item(Material.SMITHING_TABLE, ChatColor.AQUA + "返回工具商店",
-                ChatColor.GRAY + "兑换普通钓竿 / 其他工具"));
+                ChatColor.GRAY + "兑换矿场专属钓竿（" + fmt(MINE_ROD_PRICE) + " 积分）/ 其他工具"));
         inv.setItem(8, item(Material.ARROW, ChatColor.WHITE + "关闭"));
 
         ItemStack hand = p.getInventory().getItemInMainHand();
         int lv = rodLevel(hand);
         boolean valid = isFishingRod(hand);
+        boolean mineRod = isMineRod(hand);
         ItemStack display = !valid
-                ? item(Material.BARRIER, ChatColor.RED + "请手持钓竿",
-                    ChatColor.GRAY + "在中心工具商店可兑换 FISHING_ROD")
+                ? item(Material.BARRIER, ChatColor.RED + "请手持矿场专属钓竿",
+                    ChatColor.GRAY + "中心工具商店 " + fmt(MINE_ROD_PRICE) + " 积分兑换")
                 : hand.clone();
         ItemMeta dm = display.getItemMeta();
         if (dm != null) {
@@ -1468,7 +1847,9 @@ public class MineShop implements Listener {
                 lore.add(ChatColor.GRAY + "单次 " + nextCnt[0] + "~" + nextCnt[1] + " 件 · 稀有 ×"
                         + fmt(rodRareMul(lv + 1)) + " · 售价 +" + rodBonusOfLevel(lv + 1) + "%");
             } else if (!valid) {
-                lore.add(ChatColor.RED + "只有钓竿可在此升级");
+                lore.add(ChatColor.RED + "需要矿场专属钓竿才可在此升级");
+            } else if (!mineRod) {
+                lore.add(ChatColor.RED + "外部钓竿不能在矿场使用，请兑换矿场专属钓竿");
             } else {
                 lore.add(ChatColor.GREEN + "已达满级 Lv.6 神话");
             }
@@ -1536,11 +1917,15 @@ public class MineShop implements Listener {
         p.openInventory(inv);
     }
 
-    /** 执行钓竿专属升级：扣积分 → 写钓竿等级 → 施加专属附魔 → 打可带出标记 */
+    /** 执行钓竿专属升级：扣积分 → 写钓竿等级 → 施加专属附魔 → 保留矿场专属标记 */
     private void doRodUpgrade(Player p) {
         ItemStack hand = normalizeHandRod(p);
         if (!isFishingRod(hand)) {
-            p.sendMessage(plugin.TAG + ChatColor.RED + "请手持钓竿再点击升级");
+            p.sendMessage(plugin.TAG + ChatColor.RED + "请手持矿场专属钓竿再点击升级");
+            return;
+        }
+        if (!isMineRod(hand)) {
+            p.sendMessage(plugin.TAG + ChatColor.RED + "外部带入的钓竿不能在矿场使用，请到中心工具商店兑换矿场专属钓竿");
             return;
         }
         int lv = rodLevel(hand);
@@ -1574,16 +1959,21 @@ public class MineShop implements Listener {
             out.setItemMeta(meta);
         }
         markShopItem(out);
+        tagMineRod(out);
         p.getInventory().setItemInMainHand(out);
         p.sendMessage(plugin.TAG + ChatColor.GREEN + "钓竿升级成功：Lv." + lv + " → Lv." + next
-                + " " + rodName(next) + "（消耗 " + fmt(price) + " 积分，可带出矿场）");
+                + " " + rodName(next) + "（消耗 " + fmt(price) + " 积分，仅限矿场世界使用）");
     }
 
     /** 修复手持钓竿耐久（保留等级、附魔与名称） */
     private void doRodRepair(Player p) {
         ItemStack hand = normalizeHandRod(p);
         if (!isFishingRod(hand)) {
-            p.sendMessage(plugin.TAG + ChatColor.RED + "请手持钓竿再点击修复");
+            p.sendMessage(plugin.TAG + ChatColor.RED + "请手持矿场专属钓竿再点击修复");
+            return;
+        }
+        if (!isMineRod(hand)) {
+            p.sendMessage(plugin.TAG + ChatColor.RED + "只能修复矿场专属钓竿");
             return;
         }
         ItemMeta meta = hand.getItemMeta();
@@ -1782,6 +2172,27 @@ public class MineShop implements Listener {
             openRodUpgrade((Player) s);
             return true;
         }
+        if (sub.equals("fill")) {
+            String op = a.length >= 3 ? a[2].toLowerCase(Locale.ROOT) : "";
+            if (op.equals("set") || op.equals("add")) {
+                if (!plugin.isAdmin(s)) { s.sendMessage(plugin.TAG + ChatColor.RED + "需要 OP 权限改填充物价格"); return true; }
+                if (a.length < 5) { s.sendMessage(plugin.TAG + ChatColor.RED + "用法: /rmine shop fill set <方块> <每组64个积分>"); return true; }
+                Material block = Material.matchMaterial(a[3].toUpperCase(Locale.ROOT));
+                if (block == null || !block.isItem()) { s.sendMessage(plugin.TAG + ChatColor.RED + "未知方块: " + a[3]); return true; }
+                double price;
+                try { price = Math.max(0, Double.parseDouble(a[4])); }
+                catch (NumberFormatException ex) { s.sendMessage(plugin.TAG + ChatColor.RED + "不是有效积分: " + a[4]); return true; }
+                if (price <= 0) fillPrices.remove(block);
+                else fillPrices.put(block, price);
+                plugin.persistShop();
+                s.sendMessage(plugin.TAG + ChatColor.GREEN + "矿场填充物 " + Mine.cnName(block)
+                        + (price <= 0 ? " 已移除" : " 每组 64 个 → " + fmt(price) + " 积分"));
+                return true;
+            }
+            if (!(s instanceof Player)) { s.sendMessage("仅玩家可打开矿物收购商店"); return true; }
+            openScore((Player) s, plugin.mines.get(1));
+            return true;
+        }
         if (sub.equals("fish")) {
             String op = a.length >= 3 ? a[2].toLowerCase(Locale.ROOT) : "";
             if (op.equals("set") || op.equals("add")) {
@@ -1835,6 +2246,14 @@ public class MineShop implements Listener {
                 s.sendMessage(ChatColor.GOLD + fmt(en.price) + " 积分" + ChatColor.GRAY + " → "
                         + ChatColor.AQUA + Mine.cnName(e.getKey()) + " ×" + en.amount);
             }
+            s.sendMessage(plugin.TAG + ChatColor.AQUA + "=== 矿场填充物（每组 64 个 → 积分）===");
+            StringBuilder fbsb = new StringBuilder();
+            for (Map.Entry<Material, Double> e : fillPrices.entrySet()) {
+                if (fbsb.length() > 0) fbsb.append(ChatColor.GRAY + ", ");
+                fbsb.append(ChatColor.AQUA).append(Mine.cnName(e.getKey()))
+                   .append(ChatColor.WHITE).append(":").append(fmt(e.getValue()));
+            }
+            s.sendMessage(fbsb.toString());
             s.sendMessage(plugin.TAG + ChatColor.AQUA + "=== 中心池塘渔获（渔获 → 积分）===");
             StringBuilder fsb = new StringBuilder();
             for (Map.Entry<Material, Double> e : fishPrices.entrySet()) {
@@ -1851,7 +2270,7 @@ public class MineShop implements Listener {
             }
             return true;
         }
-        s.sendMessage(plugin.TAG + ChatColor.YELLOW + "/rmine shop score [矿物 积分]  |  /rmine shop build set <物品> <数量> <积分>  |  /rmine shop tool set <工具> <数量> <积分>  |  /rmine shop fish [set 渔获 积分]  |  /rmine shop upgrade [rod]  |  /rmine shop rod  |  /rmine shop list");
+        s.sendMessage(plugin.TAG + ChatColor.YELLOW + "/rmine shop score [矿物 积分]  |  /rmine shop fill set <方块> <每组积分>  |  /rmine shop build set <物品> <数量> <积分>  |  /rmine shop tool set <工具> <数量> <积分>  |  /rmine shop fish [set 渔获 积分]  |  /rmine shop upgrade [rod]  |  /rmine shop rod  |  /rmine shop list");
         return true;
     }
 
@@ -1872,13 +2291,14 @@ public class MineShop implements Listener {
 
     public List<String> tab(String[] a) {
         List<String> out = new ArrayList<>();
-        if (a.length == 2) out.addAll(Arrays.asList("score", "build", "tool", "upgrade", "rod", "fish", "list", "check"));
+        if (a.length == 2) out.addAll(Arrays.asList("score", "fill", "build", "tool", "upgrade", "rod", "fish", "list", "check"));
         else if (a.length == 3 && a[1].equalsIgnoreCase("upgrade")) out.add("rod");
-        else if (a.length == 3 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("tool")))
+        else if (a.length == 3 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("tool") || a[1].equalsIgnoreCase("fill")))
             out.addAll(Arrays.asList("set", "add", "remove", "admin"));
-        else if (a.length == 4 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("score") || a[1].equalsIgnoreCase("tool"))) {
+        else if (a.length == 4 && (a[1].equalsIgnoreCase("build") || a[1].equalsIgnoreCase("score") || a[1].equalsIgnoreCase("tool") || a[1].equalsIgnoreCase("fill"))) {
             Collection<Material> mats = a[1].equalsIgnoreCase("score") ? Mine.ALL_MINERALS
-                    : (a[1].equalsIgnoreCase("tool") ? toolItems.keySet() : buildItems.keySet());
+                    : (a[1].equalsIgnoreCase("tool") ? toolItems.keySet()
+                    : (a[1].equalsIgnoreCase("fill") ? fillPrices.keySet() : buildItems.keySet()));
             for (Material m : mats) out.add(m.name());
         }
         return out;

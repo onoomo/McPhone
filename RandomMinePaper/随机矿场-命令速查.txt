@@ -10,7 +10,8 @@
 /rmine back                返回进入矿场前的位置
 /rmine info [1-6]          查看尺寸 / 模式 / 当前矿物 / 重置倒计时
 /rmine check <1-6>         统计该档实际刷出的矿物数量与种类
-/rmine points              查看当前积分余额（首次进入赠送 200）
+/rmine points              查看当前积分余额（仅矿场世界有效，外部积分在此无效；首次进入赠送 200）
+                           东侧小平台浮空积分榜显示 TOP 5 与仅自己可见的「我的排名」
 /rmine shop tool           打开中心工具商店（积分兑换工具）
 /rmine shop upgrade        打开中心工具升级台（手持工具逐级升级 Lv.1~Lv.5）
 /rmine shop fish           打开中心池塘渔获收购桶（卖钓到的鱼/宝藏）
@@ -51,6 +52,7 @@
 /rmine shop tool set <工具> <数量> <积分>
                            添加或修改中心工具商店工具及积分价格
 /rmine shop tool remove <工具>     下架中心工具商店工具
+/rmine shop fill set <方块> <每组积分>  改矿场填充物每组 64 个售价（<=0 移除，OP）
 /rmine shop fish set <渔获> <积分>  改池塘渔获收购价（OP）
 /rmine shop upgrade        打开中心工具升级台（手持钓竿自动进入钓竿专属升级）
 /rmine shop rod            打开钓竿专属升级台（Lv.1~Lv.6）

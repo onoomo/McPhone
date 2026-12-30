@@ -23,6 +23,6 @@ McPhone-BiliUI/plugins/
 # 签名密钥（App 构建脚本需要，沿用远程仓库已有文件）
 *.keystore
 *.jks
-!app/lime.keystore
+!McPhone/app/lime.keystore
 
-!McPhone-BiliUI-debug.apk
+!McPhone/McPhone-BiliUI-debug.apk

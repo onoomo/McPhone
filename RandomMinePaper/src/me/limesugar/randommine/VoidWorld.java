@@ -12,7 +12,6 @@ import org.bukkit.WorldType;
 import org.bukkit.Chunk;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
-import org.bukkit.block.Sign;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.FaceAttachable;
 import io.papermc.paper.event.packet.PlayerChunkLoadEvent;
@@ -61,6 +60,13 @@ public class VoidWorld implements Listener {
     public static final int POND_X0 = 2, POND_X1 = 8, POND_Z0 = -8, POND_Z1 = -2;  // 中心钓鱼池塘（7×7 池沿 + 5×5 水，可下水游泳）
     public static final int POND_WATER_Y0 = SURFACE_Y - 2; // 池水底格 y=62（水深 3 格：62..64）
     public static final int POND_FLOOR_Y = SURFACE_Y - 3;  // 池底沙 y=61，玩家站 y=62
+    /** 中心平台向东延伸的浮空积分榜小平台（x=10..17, z=-2..2；不碰池塘与 6 条草路） */
+    public static final int BOARD_X0 = 10, BOARD_X1 = 17, BOARD_Z0 = -2, BOARD_Z1 = 2;
+    public static final double BOARD_TEXT_X = 14.5, BOARD_TEXT_Z = 0.5;
+    public static final double BOARD_TOP_Y = WALK_Y + 4.6; // 标题行高度
+    public static final double BOARD_ROW_GAP = 0.6;         // 每行浮空字间距
+    public static final int BOARD_ROWS = 6;                 // 标题 + 1-5 名
+    public static final double BOARD_ME_Y = BOARD_TOP_Y - BOARD_ROWS * BOARD_ROW_GAP; // 个人排名行
 
     public final RandomMinePaper plugin;
     public String worldName = DEFAULT_NAME;
@@ -73,6 +79,14 @@ public class VoidWorld implements Listener {
     private boolean spawningTimerText = false;
     public boolean isSpawningTimerText() { return spawningTimerText; }
     private NamespacedKey timerKey() { return new NamespacedKey(plugin, "rmine_timer"); }
+    /** 小平台浮空积分榜（共享前 5 名 + 仅本人可见的「我的排名」行） */
+    private final Map<Integer, UUID> boardShared = new HashMap<>();
+    private final Map<UUID, UUID> boardMe = new HashMap<>();
+    private final Map<UUID, String> boardNameCache = new HashMap<>();
+    private boolean spawningBoardText = false;
+    public boolean isSpawningBoardText() { return spawningBoardText; }
+    private NamespacedKey boardKey() { return new NamespacedKey(plugin, "rmine_board"); }
+    private NamespacedKey boardMeKey() { return new NamespacedKey(plugin, "rmine_board_me"); }
     /** 掉入虚空救回的安全落脚点（草平台内有实体方块支撑） */
     public static final Location SAFE_POS = new Location(null, 0.5, WALK_Y, 4.5);
     private final Map<UUID, Long> lastRescue = new HashMap<>();
@@ -171,7 +185,8 @@ public class VoidWorld implements Listener {
     /** 判断是否为需要禁止的生物（蝙蝠、怪物、动物、水生生物、盔甲架等；玩家、掉落物、鱼钩、浮空字除外） */
     private boolean isForbiddenMob(Entity e) {
         if (e == null || e instanceof Player) return false;
-        if (e instanceof ArmorStand && (spawningTimerText || isTimerText(e))) return false;
+        if (e instanceof ArmorStand
+                && (spawningTimerText || spawningBoardText || isTimerText(e) || isBoardText(e))) return false;
         return e instanceof Mob || e instanceof LivingEntity;
     }
 
@@ -179,6 +194,13 @@ public class VoidWorld implements Listener {
         if (!(e instanceof ArmorStand)) return false;
         Integer id = e.getPersistentDataContainer().get(timerKey(), PersistentDataType.INTEGER);
         return id != null;
+    }
+
+    private boolean isBoardText(Entity e) {
+        if (!(e instanceof ArmorStand)) return false;
+        PersistentDataContainer pdc = e.getPersistentDataContainer();
+        return pdc.has(boardKey(), PersistentDataType.INTEGER)
+                || pdc.has(boardMeKey(), PersistentDataType.STRING);
     }
 
     /** 清扫矿场世界内所有漏网生物（含蝙蝠、被传送/骑乘带入的坐骑宠物等） */
@@ -282,8 +304,10 @@ public class VoidWorld implements Listener {
             Mine m = plugin.mines.get(id);
             buildMineBorder(w, m);
         }
-        // 2.1 按中心平台 + 6 条草路的闭合外沿，一次性补齐整块玻璃护栏与脚下草方块
+        // 2.1 按中心平台 + 积分榜平台 + 6 条草路的闭合外沿，一次性补齐整块玻璃护栏与脚下草方块
         fillFenceGaps(w);
+        // 2.2 中心平台向东延伸的浮空积分榜小平台：清掉周边玻璃，开放进出
+        buildLeaderboardPlatform(w);
         // 2.5 每档矿场最底下一层（y=64）铺石砖地板，禁止挖掘，防止挖穿掉进虚空
         for (Mine m : plugin.mines.values()) {
             if (!worldName.equals(m.world)) continue;
@@ -311,7 +335,50 @@ public class VoidWorld implements Listener {
         // 6 条草路中间放纯浮空字倒计时
         buildTimerSigns();
         updateTimerSigns();
-        plugin.getLogger().info("虚空世界结构已生成：中心返回按钮 + 草方块平台 + 6 条草路浮空字倒计时 + 6 档向上矿体边界 + 矿场内商店与木桶前产出箱");
+        // 东侧小平台上的浮空积分榜（TOP 5 + 我的排名）
+        buildLeaderboardTexts();
+        updateLeaderboard();
+        plugin.getLogger().info("虚空世界结构已生成：中心返回按钮 + 草方块平台 + 东侧浮空积分榜小平台 + 6 条草路浮空字倒计时 + 6 档向上矿体边界 + 矿场内商店与木桶前产出箱");
+    }
+
+    /** 中心平台向东延伸的积分榜小平台：开放无玻璃护栏，草方块地面 + 四角海晶灯，随时可走近看榜 */
+    public void buildLeaderboardPlatform(World w) {
+        if (w == null) return;
+        // 清掉池塘东侧、中心通往小平台的连接带与小平台四周残留的玻璃/玻璃板，保证进得去
+        int cx0 = 7, cx1 = BOARD_X1 + 1, cz0 = -4, cz1 = BOARD_Z1 + 1;
+        for (int x = cx0; x <= cx1; x++) {
+            for (int z = cz0; z <= cz1; z++) {
+                if (inPondXZ(x, z)) continue;
+                for (int y = WALK_Y; y <= WALK_Y + 2; y++) {
+                    Block b = w.getBlockAt(x, y, z);
+                    Material t = b.getType();
+                    if (t == GATE_BLOCK || t == Material.GLASS_PANE) {
+                        b.setType(Material.AIR, false);
+                    }
+                }
+            }
+        }
+        // 平台外沿再铺一格草地板，开放后脚下连续不出现虚空三角洞（不动池塘与收购桶）
+        for (int x = cx0; x <= cx1; x++) {
+            for (int z = cz0; z <= cz1; z++) {
+                if (inPondXZ(x, z)) continue;
+                if (x == MineShop.CENTER_FISH_SHOP.getBlockX()
+                        && z == MineShop.CENTER_FISH_SHOP.getBlockZ()) continue;
+                w.getBlockAt(x, SURFACE_Y, z).setType(Material.GRASS_BLOCK, false);
+                w.getBlockAt(x, WALK_Y, z).setType(Material.AIR, false);
+            }
+        }
+        for (int x : new int[]{BOARD_X0 + 1, BOARD_X1 - 1}) {
+            for (int z : new int[]{BOARD_Z0, BOARD_Z1}) {
+                w.getBlockAt(x, WALK_Y, z).setType(Material.SEA_LANTERN, false);
+            }
+        }
+    }
+
+    /** 现有存档换 jar 后自动打开积分榜通道（幂等，只清小平台周边玻璃，不动其它护栏） */
+    public void ensureBoardPlatformOpen() {
+        if (!enabled) return;
+        buildLeaderboardPlatform(world());
     }
 
     /** 中心钓鱼池塘：7×7 石砖池沿 + 5×5 三格深静水 + 沙子池底，玩家可下水游泳 */
@@ -357,20 +424,20 @@ public class VoidWorld implements Listener {
         return new int[]{(sx + tx) / 2, (sz + tz) / 2};
     }
 
-    /** 清除旧倒计时木牌与旧浮空字，重建 6 个纯浮空倒计时字（无任何方块） */
+    /** 重建 6 个纯浮空倒计时字（无任何方块） */
     public void buildTimerSigns() {
         timerTexts.clear();
         timerTextLocs.clear();
         World w = world();
         if (w == null) return;
-        // 先常驻加载 6 个倒计时所在区块，确保存档中的旧浮空字实体能被读到并清理，避免重启后重复生成
+        // 先常驻加载 6 个倒计时所在区块，确保存档中的浮空字实体可被读到并幂等重建
         for (int id = 1; id <= RandomMinePaper.MINES; id++) {
             Mine m = plugin.mines.get(id);
             if (m == null || !worldName.equals(m.world)) continue;
             int[] p = timerPos(m);
             try { w.addPluginChunkTicket(p[0] >> 4, p[1] >> 4, plugin); } catch (Exception ignored) {}
         }
-        // 清理旧的浮空字实体
+        // 清理已存在的浮空字实体，避免重复生成
         for (Entity e : new ArrayList<>(w.getEntities())) {
             if (e instanceof ArmorStand && e.getPersistentDataContainer().has(timerKey(), PersistentDataType.INTEGER)) {
                 e.remove();
@@ -464,6 +531,163 @@ public class VoidWorld implements Listener {
         }
     }
 
+    // ==================== 东侧小平台：浮空积分榜（TOP 5 + 我的排名） ====================
+
+    /** 重建标题 + 1-5 名共 6 行共享浮空字 */
+    public void buildLeaderboardTexts() {
+        World w = world();
+        if (w == null) return;
+        try { w.addPluginChunkTicket((int) BOARD_TEXT_X >> 4, (int) BOARD_TEXT_Z >> 4, plugin); } catch (Exception ignored) {}
+        for (Entity e : new ArrayList<>(w.getEntities())) {
+            if (isBoardText(e)) e.remove();
+        }
+        boardShared.clear();
+        boardMe.clear();
+        for (int row = 0; row < BOARD_ROWS; row++) {
+            ArmorStand as = spawnBoardStand(w, BOARD_TEXT_X, BOARD_TOP_Y - row * BOARD_ROW_GAP, BOARD_TEXT_Z);
+            as.getPersistentDataContainer().set(boardKey(), PersistentDataType.INTEGER, row);
+            boardShared.put(row, as.getUniqueId());
+        }
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (worldName.equals(p.getWorld().getName())) ensureMeRow(p);
+        }
+    }
+
+    /** 生成隐形盔甲架承载浮空榜文字，Java/基岩版均显示为悬浮字 */
+    private ArmorStand spawnBoardStand(World w, double x, double y, double z) {
+        Location loc = new Location(w, x, y, z);
+        spawningBoardText = true;
+        ArmorStand as;
+        try {
+            as = w.spawn(loc, ArmorStand.class);
+        } finally {
+            spawningBoardText = false;
+        }
+        as.setVisible(false);
+        as.setMarker(false);
+        as.setGravity(false);
+        as.setSmall(true);
+        as.setInvulnerable(true);
+        as.setSilent(true);
+        as.setCanPickupItems(false);
+        as.setCollidable(false);
+        as.setCustomNameVisible(true);
+        try { w.addPluginChunkTicket(loc.getBlockX() >> 4, loc.getBlockZ() >> 4, plugin); } catch (Exception ignored) {}
+        return as;
+    }
+
+    private ArmorStand boardStand(UUID uid) {
+        Entity e = uid == null ? null : Bukkit.getEntity(uid);
+        return (e instanceof ArmorStand && worldName.equals(e.getWorld().getName())) ? (ArmorStand) e : null;
+    }
+
+    /** 每秒刷新浮空积分榜：共享 1-5 名 + 每位在线玩家仅自己可见的「我的排名」 */
+    public void updateLeaderboard() {
+        if (!enabled) return;
+        World w = world();
+        if (w == null) return;
+        if (boardShared.isEmpty()) { buildLeaderboardTexts(); return; }
+        List<Map.Entry<UUID, Double>> rank = new ArrayList<>(plugin.shop.localPoints.entrySet());
+        rank.sort((a, b) -> {
+            int c = Double.compare(b.getValue(), a.getValue());
+            return c != 0 ? c : a.getKey().compareTo(b.getKey());
+        });
+        ArmorStand title = boardStand(boardShared.get(0));
+        if (title != null) {
+            title.setCustomName(ChatColor.GOLD + "★ 矿场积分榜 TOP 5 ★"
+                    + ChatColor.DARK_GRAY + "（仅本世界有效）");
+            title.setCustomNameVisible(true);
+        }
+        for (int i = 0; i < 5; i++) {
+            ArmorStand as = boardStand(boardShared.get(i + 1));
+            if (as == null) continue;
+            if (i < rank.size() && rank.get(i).getValue() > 0) {
+                String name = playerName(rank.get(i).getKey());
+                as.setCustomName(ChatColor.GOLD + "" + (i + 1) + ". " + ChatColor.WHITE + name
+                        + ChatColor.GREEN + "  " + plugin.shop.fmt(rank.get(i).getValue())
+                        + ChatColor.GRAY + " 积分");
+            } else {
+                as.setCustomName(ChatColor.GRAY + "" + (i + 1) + ". 虚位以待");
+            }
+            as.setCustomNameVisible(true);
+        }
+        // 清理已离开本世界玩家的私有排名行
+        for (Iterator<Map.Entry<UUID, UUID>> it = boardMe.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<UUID, UUID> en = it.next();
+            Player p = Bukkit.getPlayer(en.getKey());
+            if (p == null || !p.isOnline() || !worldName.equals(p.getWorld().getName())) {
+                ArmorStand as = boardStand(en.getValue());
+                if (as != null) as.remove();
+                it.remove();
+            }
+        }
+        // 在线玩家各自的「我的排名」行
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!worldName.equals(p.getWorld().getName())) continue;
+            ArmorStand me = ensureMeRow(p);
+            if (me == null) continue;
+            int myRank = -1;
+            for (int i = 0; i < rank.size(); i++) {
+                if (rank.get(i).getKey().equals(p.getUniqueId())) { myRank = i + 1; break; }
+            }
+            String r = myRank > 0 ? "#" + myRank : "未上榜";
+            me.setCustomName(ChatColor.AQUA + "我的排名: " + ChatColor.YELLOW + r
+                    + ChatColor.GRAY + " | " + ChatColor.GREEN + "积分 " + plugin.shop.fmt(plugin.shop.balance(p)));
+            me.setCustomNameVisible(true);
+        }
+    }
+
+    private String playerName(UUID uuid) {
+        String cached = boardNameCache.get(uuid);
+        if (cached != null) return cached;
+        Player online = Bukkit.getPlayer(uuid);
+        String name = online != null ? online.getName() : Bukkit.getOfflinePlayer(uuid).getName();
+        if (name == null || name.isEmpty()) name = uuid.toString().substring(0, 8);
+        boardNameCache.put(uuid, name);
+        return name;
+    }
+
+    /** 为玩家创建/取得仅本人可见的排名行，并对其他玩家隐藏 */
+    private ArmorStand ensureMeRow(Player p) {
+        ArmorStand existing = boardStand(boardMe.get(p.getUniqueId()));
+        if (existing != null) return existing;
+        World w = world();
+        if (w == null) return null;
+        ArmorStand as = spawnBoardStand(w, BOARD_TEXT_X, BOARD_ME_Y, BOARD_TEXT_Z);
+        as.getPersistentDataContainer().set(boardMeKey(), PersistentDataType.STRING, p.getUniqueId().toString());
+        boardMe.put(p.getUniqueId(), as.getUniqueId());
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (other.getUniqueId().equals(p.getUniqueId())) continue;
+            try { other.hideEntity(plugin, as); } catch (Exception ignored) {}
+        }
+        return as;
+    }
+
+    /** 玩家进入世界时同步隐私可见性：隐藏他人的「我的排名」行，确保自己的行对自己可见 */
+    public void syncLeaderboardVisibility(Player p) {
+        for (Map.Entry<UUID, UUID> en : boardMe.entrySet()) {
+            if (en.getKey().equals(p.getUniqueId())) continue;
+            ArmorStand as = boardStand(en.getValue());
+            if (as != null) {
+                try { p.hideEntity(plugin, as); } catch (Exception ignored) {}
+            }
+        }
+        ArmorStand mine = boardStand(boardMe.get(p.getUniqueId()));
+        if (mine != null) {
+            for (Player other : Bukkit.getOnlinePlayers()) {
+                if (other.getUniqueId().equals(p.getUniqueId())) continue;
+                try { other.hideEntity(plugin, mine); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    /** 玩家退出时立即移除其私有排名行 */
+    public void removeLeaderboardRow(Player p) {
+        UUID uid = boardMe.remove(p.getUniqueId());
+        ArmorStand as = boardStand(uid);
+        if (as != null) as.remove();
+    }
+
     /** 入口信息：[gateX, gateZ, inX, inZ, side]，gate 为朝中心那一侧的矿场边界格 */
     public int[] gateOf(Mine m) {
         int cx = (m.minX + m.maxX) / 2;
@@ -501,7 +725,7 @@ public class VoidWorld implements Listener {
                         : (side == 2) ? (z == bz0 && Math.abs(x - gateX) <= 1)
                         : (z == bz1 && Math.abs(x - gateX) <= 1);
                 if (gate) {
-                    // 主动清掉旧布局残留的入口围栏，保证入口外一格畅通（箱子随后由 placeShops 放置）
+                    // 清掉入口围栏，保证入口外一格畅通（箱子随后由 placeShops 放置）
                     for (int y = WALK_Y; y <= fenceTop; y++) {
                         w.getBlockAt(x, y, z).setType(Material.AIR, false);
                     }
@@ -565,6 +789,10 @@ public class VoidWorld implements Listener {
                 if (x * x + z * z <= R_OUT * R_OUT) walk.add(key(x, z));
             }
         }
+        // 东侧积分榜小平台并入可走区域，连接处不留玻璃墙，平台外沿自动闭合护栏
+        for (int x = BOARD_X0; x <= BOARD_X1; x++) {
+            for (int z = BOARD_Z0; z <= BOARD_Z1; z++) walk.add(key(x, z));
+        }
         for (int id = 1; id <= RandomMinePaper.MINES; id++) {
             Mine m = plugin.mines.get(id);
             if (m == null || !worldName.equals(m.world)) continue;
@@ -616,7 +844,7 @@ public class VoidWorld implements Listener {
                 if (b.getType().isAir()) { b.setType(mat, false); changed++; }
             }
         }
-        // 矿场外圈高墙残留空气一并补齐（门口 3 格留给动态门，不覆盖）
+        // 矿场外圈高墙缺口一并补齐（门口 3 格留给动态门，不覆盖）
         for (Mine m : plugin.mines.values()) {
             if (!worldName.equals(m.world)) continue;
             int bx0 = m.minX - 1, bx1 = m.maxX + 1;
@@ -676,10 +904,10 @@ public class VoidWorld implements Listener {
         if (needBuild) {
             buildStructures();
             plugin.getConfig().set("void-built", true);
-            plugin.getConfig().set("void-purge-below-v1", true);
             plugin.persistConfig();
             clearMobs();
         }
+        ensureBoardPlatformOpen(); // 现有存档打开积分榜小平台通道，无需重建世界
     }
 
     public boolean isAllInVoid() {
@@ -714,7 +942,10 @@ public class VoidWorld implements Listener {
         if (!enabled) return;
         Player p = e.getPlayer();
         if (worldName.equals(e.getFrom().getName())) {
+            plugin.shop.stashBoundTools(p); // 矿场商店工具离开即寄存，带不出去
             stripOnLeave(p, "离开矿场");
+            plugin.shop.restoreOutsideInventory(p); // 归还进入时寄存的来时背包与鞘翅
+            removeLeaderboardRow(p);
             returnPos.remove(p.getUniqueId());
             lastInMine.remove(p.getUniqueId());
             veilAdmin.remove(p.getUniqueId());
@@ -724,26 +955,40 @@ public class VoidWorld implements Listener {
         }
         if (worldName.equals(p.getWorld().getName())) {
             clearMobs(); // 玩家连同坐骑/宠物进入时立刻清除一切生物
-            plugin.shop.markInventoryOnEnter(p); // 给外部世界带入物品打标，与其他插件背包隔离
+            plugin.shop.stashOutsideInventory(p); // 来时背包任意物品与鞘翅寄存，出世界原样归还
+            plugin.shop.markInventoryOnEnter(p);
+            plugin.shop.restoreBoundTools(p); // 自动归还离开时寄存的矿场工具
             plugin.shop.grantWelcome(p); // 首次进入赠送 200 矿场积分
             veilAdmin.put(p.getUniqueId(), plugin.isAdmin(p));
             refreshVeil(p, !plugin.isAdmin(p));
+            updateLeaderboard();
+            syncLeaderboardVisibility(p);
         }
         lastInMine.remove(p.getUniqueId());
     }
 
-    /** 加入服务器时已在虚空世界也补发首次赠送积分并标记外部物品 */
+    /** 加入服务器时已在虚空世界也补发首次赠送积分并归还寄存的矿场工具 */
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
         if (!enabled) return;
         Player p = e.getPlayer();
         if (worldName.equals(p.getWorld().getName())) {
             clearMobs();
-            plugin.shop.markInventoryOnEnter(p);
+            plugin.shop.restoreBoundTools(p);
             plugin.shop.grantWelcome(p);
             veilAdmin.put(p.getUniqueId(), plugin.isAdmin(p));
             refreshVeil(p, !plugin.isAdmin(p));
+            updateLeaderboard();
+            syncLeaderboardVisibility(p);
+        } else {
+            plugin.shop.restoreOutsideInventory(p); // 掉线后登录到其他世界也归还来时寄存物品
+            removeLeaderboardRow(p);
         }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        removeLeaderboardRow(e.getPlayer());
     }
 
     // ==================== 草地层以下放置限制与非 OP 视觉遮蔽 ====================
@@ -902,14 +1147,6 @@ public class VoidWorld implements Listener {
             }
         }
         return false;
-    }
-
-    /** 玩家是否可能被封在某档矿场的门口（外圈 1 格内也算，防止贴着门缝溜走） */
-    private boolean inMineZone(Mine m, Location loc) {
-        if (loc == null || !worldName.equals(loc.getWorld().getName())
-                || loc.getY() < SURFACE_Y) return false;
-        return loc.getBlockX() >= m.minX - 1 && loc.getBlockX() <= m.maxX + 1
-                && loc.getBlockZ() >= m.minZ - 1 && loc.getBlockZ() <= m.maxZ + 1;
     }
 
     private GateState state(Mine m) {
@@ -1129,7 +1366,7 @@ public class VoidWorld implements Listener {
     public void onCreatureSpawn(CreatureSpawnEvent e) {
         if (!enabled) return;
         if (!worldName.equals(e.getLocation().getWorld().getName())) return;
-        if (spawningTimerText && e.getEntityType() == EntityType.ARMOR_STAND) return; // 本插件浮空倒计时字
+        if ((spawningTimerText || spawningBoardText) && e.getEntityType() == EntityType.ARMOR_STAND) return; // 本插件浮空字
         e.setCancelled(true);
     }
 

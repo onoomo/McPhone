@@ -4,7 +4,6 @@ import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -203,7 +202,7 @@ public class IsolationShield implements Listener {
         EntityType t = e.getEntityType();
         if (t == EntityType.PLAYER || t == EntityType.ITEM || t == EntityType.EXPERIENCE_ORB
                 || t == EntityType.FISHING_BOBBER) return; // 钓鱼浮标不是生物
-        if (plugin.voidWorld.isSpawningTimerText()) return; // 本插件浮空倒计时字
+        if (plugin.voidWorld.isSpawningTimerText() || plugin.voidWorld.isSpawningBoardText()) return; // 本插件浮空字
         e.setCancelled(true);
     }
 }
