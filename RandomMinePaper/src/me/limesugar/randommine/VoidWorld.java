@@ -1275,13 +1275,50 @@ public class VoidWorld implements Listener {
         Boolean was = lastInMine.get(p.getUniqueId());
         long now = System.currentTimeMillis();
 
+        // 非 OP 掉出草地以下 / 任意方式低于站立层一格：立刻拉回安全点（池塘内允许到池底，保证能钓鱼）
+        if (inVoid && !plugin.isAdmin(p)) {
+            Location cur = p.getLocation();
+            boolean inPond = cur.getBlockX() >= POND_X0 && cur.getBlockX() <= POND_X1
+                    && cur.getBlockZ() >= POND_Z0 && cur.getBlockZ() <= POND_Z1;
+            double minY = inPond ? SURFACE_Y - 1 : WALK_Y;
+            if (cur.getY() < minY) {
+                Location safe = null;
+                Integer lk = lockedMine.get(p.getUniqueId());
+                Mine lm = lk != null ? plugin.mines.get(lk) : null;
+                if (lm != null && cur.getBlockX() >= lm.minX && cur.getBlockX() <= lm.maxX
+                        && cur.getBlockZ() >= lm.minZ && cur.getBlockZ() <= lm.maxZ) {
+                    safe = safeInsideSpot(lm, p);
+                }
+                if (safe == null) {
+                    World w = p.getWorld();
+                    Block foot = w.getBlockAt(SAFE_POS.getBlockX(), SURFACE_Y, SAFE_POS.getBlockZ());
+                    if (foot.getType().isAir()) foot.setType(Material.GRASS_BLOCK, false);
+                    safe = new Location(w, SAFE_POS.getX(), SAFE_POS.getY(), SAFE_POS.getZ());
+                    lastInMine.remove(p.getUniqueId());
+                } else {
+                    lastInMine.put(p.getUniqueId(), true);
+                }
+                p.setVelocity(new Vector(0, 0, 0));
+                p.setFallDistance(0);
+                e.setTo(safe.clone());
+                p.teleport(safe);
+                Long last = lastRescue.get(p.getUniqueId());
+                if (last == null || now - last > 1200L) {
+                    lastRescue.put(p.getUniqueId(), now);
+                    p.sendMessage(plugin.TAG + ChatColor.YELLOW + "已掉出草地，立刻拉回安全位置"
+                            + ChatColor.GRAY + "（OP 不受此限制）");
+                }
+                return;
+            }
+        }
+
         // 进门即时封门并锁定，不等每秒 tick（消除进门到关门之间的空窗期）
         if (at != null && !lockedMine.containsKey(p.getUniqueId())) {
             Long grace = buttonExitGrace.get(p.getUniqueId());
             boolean justLeft = grace != null && now - grace <= 3000L;
             if (!justLeft) {
                 GateState st = state(at);
-                if (!st.closed && now >= st.openedUntil) closeGate(at);
+                if (!st.closed && now >= st.openedUntil) { closeGate(at); lockedMine.put(p.getUniqueId(), at.id); }
                 else lockedMine.put(p.getUniqueId(), at.id);
             }
         }
@@ -1298,7 +1335,7 @@ public class VoidWorld implements Listener {
                 p.setFallDistance(0);
                 if (safe != null) { e.setTo(safe.clone()); p.teleport(safe); }
                 else e.setTo(e.getFrom().clone());
-                if (p.getLocation().getY() < FALL_Y) lastRescue.put(p.getUniqueId(), now);
+                if (!plugin.isAdmin(p) && p.getLocation().getY() < FALL_Y) lastRescue.put(p.getUniqueId(), now);
                 p.sendMessage(plugin.TAG + ChatColor.GOLD + "请点击矿场门口的石头按钮才能出去");
                 return;
             }
@@ -1307,7 +1344,7 @@ public class VoidWorld implements Listener {
         if (inMine) lastInMine.put(p.getUniqueId(), true);
         else lastInMine.remove(p.getUniqueId());
 
-        if (inVoid && p.getLocation().getY() < FALL_Y) {
+        if (inVoid && !plugin.isAdmin(p) && p.getLocation().getY() < FALL_Y) {
             Long last = lastRescue.get(p.getUniqueId());
             if (last == null || now - last > 2000L) {
                 lastRescue.put(p.getUniqueId(), now);
