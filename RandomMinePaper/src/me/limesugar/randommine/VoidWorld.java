@@ -20,6 +20,9 @@ import io.papermc.paper.math.Position;
 import org.bukkit.block.data.type.Switch;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
@@ -29,6 +32,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.event.entity.EntitySpawnEvent;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -53,7 +57,6 @@ public class VoidWorld implements Listener {
     public static final int RING_RADIUS = 42;    // 6 档矿场中心到原点的距离
     public static final int BORDER_SIZE = 160;   // 世界边界边长（半径 80）
     public static final int FALL_Y = 40;         // 低于此高度自动救回中心环
-    public static final Location EXIT_BLOCK = new Location(null, 0, SURFACE_Y, 8); // 旧版出口箱子位置（重建时清理）
     public static final Location EXIT_BUTTON = new Location(null, 0, WALK_Y, 0);   // 中心返回主世界按钮
     public static final int POND_X0 = 2, POND_X1 = 8, POND_Z0 = -8, POND_Z1 = -2;  // 中心钓鱼池塘（7×7 池沿 + 5×5 水，可下水游泳）
     public static final int POND_WATER_Y0 = SURFACE_Y - 2; // 池水底格 y=62（水深 3 格：62..64）
@@ -73,9 +76,10 @@ public class VoidWorld implements Listener {
     /** 掉入虚空救回的安全落脚点（草平台内有实体方块支撑） */
     public static final Location SAFE_POS = new Location(null, 0.5, WALK_Y, 4.5);
     private final Map<UUID, Long> lastRescue = new HashMap<>();
-    /** 非 OP 客户端隐藏草地层以下方块（仅视觉，服务端方块不动，OP 正常可见） */
-    private static final int VEIL_MIN_Y = 48;            // 下方支撑结构最低 y=50，留两格余量
-    private static final int VEIL_MAX_Y = SURFACE_Y - 1; // 草方块在 y=64，隐藏其下方 y<=63
+    /** 草地层以下物理清空：y < SURFACE_Y 除池塘水体/池底/池壁外全部为 AIR，服务端真删 */
+    private static final int PURGE_MIN_Y = 0;
+    private static final int PURGE_MAX_Y = SURFACE_Y - 1; // 草方块/池沿在 y=64，清空其下方 y<=63
+    /** 非 OP 客户端隐藏草地以下 OP 新放的方块（服务端真实存在，OP 可见） */
     private static final BlockData AIR_DATA = Material.AIR.createBlockData();
     private final Map<UUID, Boolean> veilAdmin = new HashMap<>();
     private final Map<UUID, ArrayDeque<Chunk>> veilQueue = new HashMap<>();
@@ -138,11 +142,10 @@ public class VoidWorld implements Listener {
             plugin.getLogger().warning("创建虚空世界失败: " + worldName);
             return false;
         }
+        applyMobRules(w);
         w.setGameRule(GameRule.KEEP_INVENTORY, true);
         w.setGameRule(GameRule.DO_DAYLIGHT_CYCLE, false);
-        w.setGameRule(GameRule.DO_MOB_SPAWNING, false);
         w.setGameRule(GameRule.DO_FIRE_TICK, false);
-        w.setGameRule(GameRule.MOB_GRIEFING, false);
         WorldBorder border = w.getWorldBorder();
         border.setCenter(0, 0);
         border.setSize(BORDER_SIZE);
@@ -152,6 +155,44 @@ public class VoidWorld implements Listener {
         w.setSpawnLocation(0, WALK_Y, 8);
         plugin.getLogger().info("已创建虚空矿场世界 " + worldName + "，边界 " + BORDER_SIZE + " 格");
         return true;
+    }
+
+    /** 强制关闭矿场世界的一切生物自然生成/刷怪笼/巡逻/交易（含已存在存档，防止规则被改回） */
+    public void applyMobRules(World w) {
+        if (w == null) return;
+        w.setGameRule(GameRule.DO_MOB_SPAWNING, false);
+        w.setGameRule(GameRule.MOB_GRIEFING, false);
+        w.setGameRule(GameRule.DO_PATROL_SPAWNING, false);
+        w.setGameRule(GameRule.DO_TRADER_SPAWNING, false);
+        w.setGameRule(GameRule.DO_WARDEN_SPAWNING, false);
+        w.setGameRule(GameRule.SPAWNER_BLOCKS_ENABLED, false);
+    }
+
+    /** 判断是否为需要禁止的生物（蝙蝠、怪物、动物、水生生物、盔甲架等；玩家、掉落物、鱼钩、浮空字除外） */
+    private boolean isForbiddenMob(Entity e) {
+        if (e == null || e instanceof Player) return false;
+        if (e instanceof ArmorStand && (spawningTimerText || isTimerText(e))) return false;
+        return e instanceof Mob || e instanceof LivingEntity;
+    }
+
+    private boolean isTimerText(Entity e) {
+        if (!(e instanceof ArmorStand)) return false;
+        Integer id = e.getPersistentDataContainer().get(timerKey(), PersistentDataType.INTEGER);
+        return id != null;
+    }
+
+    /** 清扫矿场世界内所有漏网生物（含蝙蝠、被传送/骑乘带入的坐骑宠物等） */
+    public int clearMobs() {
+        World w = world();
+        if (!enabled || w == null) return 0;
+        int removed = 0;
+        for (Entity e : new ArrayList<>(w.getEntities())) {
+            if (!isForbiddenMob(e)) continue;
+            if (e.getPassengers() != null) for (Entity pax : new ArrayList<>(e.getPassengers())) e.eject();
+            e.remove();
+            removed++;
+        }
+        return removed;
     }
 
     /** 把 6 档矿场重新布局到虚空世界（围绕中心草方块环，各档互不重叠） */
@@ -178,22 +219,48 @@ public class VoidWorld implements Listener {
         plugin.persistConfig();
     }
 
+    /**
+     * 物理清空草地层以下全部结构与方块（直接删除服务端方块，不是客户端隐藏）。
+     * 范围：世界边界内 y=0..63；仅保留中心钓鱼池塘的池底/池水/池壁，保证可下水游泳。
+     */
+    public int purgeBelowSurface() {
+        World w = world();
+        if (w == null) return 0;
+        int c = (BORDER_SIZE / 2) >> 4; // 世界边界半径 80 → chunk -5..5
+        int removed = 0;
+        for (int cx = -c; cx <= c; cx++) {
+            for (int cz = -c; cz <= c; cz++) {
+                Chunk ch = w.getChunkAt(cx, cz);
+                int bx = cx << 4, bz = cz << 4;
+                for (int lx = 0; lx < 16; lx++) {
+                    int x = bx + lx;
+                    boolean pondX = x >= POND_X0 && x <= POND_X1;
+                    for (int lz = 0; lz < 16; lz++) {
+                        int z = bz + lz;
+                        boolean pond = pondX && inPondXZ(x, z);
+                        for (int y = PURGE_MIN_Y; y <= PURGE_MAX_Y; y++) {
+                            if (pond && y >= POND_FLOOR_Y) continue; // 池塘池底/水/池壁必须保留
+                            Block b = ch.getBlock(lx, y, lz);
+                            if (b.getType().isAir()) continue;
+                            b.setType(Material.AIR, false);
+                            removed++;
+                        }
+                    }
+                }
+            }
+        }
+        plugin.getLogger().info("草地层以下已物理清空：y=" + PURGE_MIN_Y + ".." + PURGE_MAX_Y
+                + " 共删除 " + removed + " 格方块（仅保留中心池塘结构）");
+        return removed;
+    }
+
     /** 生成中心草方块平台、通往 6 档入口的草路、围栏边界与出口方块 */
     public void buildStructures() {
         World w = world();
         if (w == null) return;
 
-        // 0. 清理旧存档向下矿体残留（y=50..64），避免草平台下方悬空石柱
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            for (int x = m.minX; x <= m.maxX; x++) {
-                for (int z = m.minZ; z <= m.maxZ; z++) {
-                    for (int y = 50; y <= SURFACE_Y; y++) {
-                        w.getBlockAt(x, y, z).setType(Material.AIR, false);
-                    }
-                }
-            }
-        }
+        // 0. 物理清空草地层以下全部结构与方块（仅保留池塘水体/池底/池壁）
+        purgeBelowSurface();
 
         // 1. 中间区域整片一层草方块（y=64），并一路铺到 6 档矿场入口
         for (int x = -R_OUT; x <= R_OUT; x++) {
@@ -210,15 +277,6 @@ public class VoidWorld implements Listener {
             int lz = (int) Math.round(Math.sin(ang) * (R_OUT - 2));
             w.getBlockAt(lx, WALK_Y, lz).setType(Material.SEA_LANTERN, false);
         }
-        // 清理旧版石砖连接桥残留，统一换成草方块
-        int lim = RING_RADIUS + 20;
-        for (int x = -lim; x <= lim; x++) {
-            for (int z = -lim; z <= lim; z++) {
-                Block b = w.getBlockAt(x, SURFACE_Y, z);
-                if (b.getType() == Material.STONE_BRICKS) b.setType(Material.GRASS_BLOCK, false);
-            }
-        }
-
         // 2. 每档矿场的边界围栏 + 草路（铺进入口内侧 3 格）
         for (int id = 1; id <= RandomMinePaper.MINES; id++) {
             Mine m = plugin.mines.get(id);
@@ -235,8 +293,6 @@ public class VoidWorld implements Listener {
                 }
             }
         }
-        // 清理旧版出口箱子并补回草方块（不能留洞，否则救援落点会再次掉虚空）
-        w.getBlockAt(EXIT_BLOCK.getBlockX(), SURFACE_Y, EXIT_BLOCK.getBlockZ()).setType(Material.GRASS_BLOCK, false);
         w.getBlockAt(0, SURFACE_Y, 0).setType(Material.GOLD_BLOCK, false);
         Switch btn = (Switch) Material.STONE_BUTTON.createBlockData();
         btn.setAttachedFace(FaceAttachable.AttachedFace.FLOOR);
@@ -248,22 +304,7 @@ public class VoidWorld implements Listener {
             }
         }
 
-        // 清理旧版放在草路入口外的商店方块，避免重复出现
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            int[] g = gateOf(m);
-            int outX = g[0] - g[2], outZ = g[1] - g[3];
-            int tx = g[4] <= 1 ? 0 : 1, tz = g[4] <= 1 ? 1 : 0;
-            for (int[] p : new int[][]{{outX - tx, outZ - tz}, {outX + tx, outZ + tz}}) {
-                Block old = w.getBlockAt(p[0], WALK_Y, p[1]);
-                if (old.getType() == MineShop.SCORE_BLOCK || old.getType() == MineShop.BUILD_BLOCK) {
-                    old.setType(Material.AIR, false);
-                }
-            }
-        }
-
         // 6 档矿场内部入口两侧的两座商店（讲台 / 木桶）与木桶前一格机器人产出箱
-        plugin.shop.relocateBotChests(w);
         plugin.shop.placeShops(w);
         // 中心钓鱼池塘（石砖池沿 + 5×5 三格深静水 + 沙子池底，可下水游泳）
         buildPond(w);
@@ -288,20 +329,6 @@ public class VoidWorld implements Listener {
             }
         }
         w.getBlockAt(POND_X1, WALK_Y, POND_Z0).setType(Material.SEA_LANTERN, false);
-    }
-
-    /** 旧存档增量升级：扩大池塘并挖深到 3 格，不重置矿体、箱子与积分 */
-    public void patchPondV2(World w) {
-        if (w == null) return;
-        for (int x = POND_X0; x <= POND_X1; x++) {
-            for (int z = POND_Z0; z <= POND_Z1; z++) {
-                for (int y = POND_FLOOR_Y - 1; y <= WALK_Y; y++) {
-                    w.getBlockAt(x, y, z).setType(Material.AIR, false);
-                }
-            }
-        }
-        buildPond(w);
-        plugin.getLogger().info("中心钓鱼池塘已扩大加深：5×5 三格深水池，可下水游泳（自动水下呼吸 + 回满血）");
     }
 
     /** 池塘水平范围（含池沿） */
@@ -347,18 +374,6 @@ public class VoidWorld implements Listener {
         for (Entity e : new ArrayList<>(w.getEntities())) {
             if (e instanceof ArmorStand && e.getPersistentDataContainer().has(timerKey(), PersistentDataType.INTEGER)) {
                 e.remove();
-            }
-        }
-        // 清理全图残留的倒计时木牌（含旧版发光/涂蜡/墙挂告示牌）
-        for (int x = -70; x <= 70; x++) {
-            for (int z = -70; z <= 70; z++) {
-                for (int y = SURFACE_Y; y <= SURFACE_Y + 3; y++) {
-                    Block b = w.getBlockAt(x, y, z);
-                    Object bd = b.getBlockData();
-                    if (bd instanceof org.bukkit.block.data.type.Sign || bd instanceof org.bukkit.block.data.type.WallSign) {
-                        b.setType(Material.AIR, false);
-                    }
-                }
             }
         }
         for (int id = 1; id <= RandomMinePaper.MINES; id++) {
@@ -633,74 +648,6 @@ public class VoidWorld implements Listener {
         return (((long) x) << 32) | (z & 0xffffffffL);
     }
 
-    /** 旧存档增补：先清掉旧版断续护栏残片，再按闭合边界重建，避免新旧玻璃拼在一起仍有空缺 */
-    public void patchFenceGaps() {
-        World w = world();
-        if (w == null) return;
-        int removed = 0;
-        for (int x = -R_OUT - 2; x <= R_OUT + 2; x++) {
-            for (int z = -R_OUT - 2; z <= R_OUT + 2; z++) {
-                for (int y = WALK_Y; y <= WALK_Y + 1; y++) {
-                    Block b = w.getBlockAt(x, y, z);
-                    Material t = b.getType();
-                    if (t == GATE_BLOCK || t == Material.GLASS_PANE || t == Material.SEA_LANTERN) {
-                        b.setType(Material.AIR, false);
-                        removed++;
-                    }
-                }
-            }
-        }
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            int[] g = gateOf(m);
-            double a = Math.atan2(g[1], g[0]);
-            int sx = (int) Math.round(Math.cos(a) * (R_OUT - 1));
-            int sz = (int) Math.round(Math.sin(a) * (R_OUT - 1));
-            int tx = g[0] - g[2], tz = g[1] - g[3];
-            boolean alongX = Math.abs(tx - sx) >= Math.abs(tz - sz);
-            int steps = Math.max(1, Math.max(Math.abs(tx - sx), Math.abs(tz - sz))) * 2;
-            for (int i = 0; i <= steps; i++) {
-                int cx = sx + (tx - sx) * i / steps;
-                int cz = sz + (tz - sz) * i / steps;
-                for (int s = -3; s <= 3; s++) {
-                    int fx = alongX ? cx : cx + s;
-                    int fz = alongX ? cz + s : cz;
-                    if (onMineOuterWall(fx, fz)) continue;
-                    for (int y = WALK_Y; y <= WALK_Y + 1; y++) {
-                        Block b = w.getBlockAt(fx, y, fz);
-                        Material t = b.getType();
-                        if (t == GATE_BLOCK || t == Material.GLASS_PANE || t == Material.SEA_LANTERN) {
-                            b.setType(Material.AIR, false);
-                            removed++;
-                        }
-                    }
-                }
-            }
-        }
-        // 补回中心四角与平台外缘照明柱
-        for (int dx : new int[]{-2, 2}) {
-            for (int dz : new int[]{-2, 2}) w.getBlockAt(dx, WALK_Y, dz).setType(Material.SEA_LANTERN, false);
-        }
-        for (int i = 0; i < 6; i++) {
-            double ang = Math.toRadians(60.0 * i + 30);
-            int lx = (int) Math.round(Math.cos(ang) * (R_OUT - 2));
-            int lz = (int) Math.round(Math.sin(ang) * (R_OUT - 2));
-            w.getBlockAt(lx, WALK_Y, lz).setType(Material.SEA_LANTERN, false);
-        }
-        int added = fillFenceGaps(w);
-        plugin.getLogger().info("矿场玻璃护栏已补齐空缺：清理旧残片 " + removed + " 格，重建闭合边界 " + added + " 格");
-    }
-
-    /** 是否位于任一矿场外圈高墙线上（高墙与动态门不能被修补逻辑清理） */
-    private boolean onMineOuterWall(int x, int z) {
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            if (x >= m.minX - 1 && x <= m.maxX + 1 && z >= m.minZ - 1 && z <= m.maxZ + 1
-                    && (x == m.minX - 1 || x == m.maxX + 1 || z == m.minZ - 1 || z == m.maxZ + 1)) return true;
-        }
-        return false;
-    }
-
     private void paintGrass(World w, int x0, int z0, int x1, int z1) {
         int steps = Math.max(1, Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0)));
         for (int i = 0; i <= steps; i++) {
@@ -714,247 +661,25 @@ public class VoidWorld implements Listener {
         }
     }
 
-    private boolean nearAnyBridge(int x, int z, int r) {
-        for (int id = 1; id <= RandomMinePaper.MINES; id++) {
-            Mine m = plugin.mines.get(id);
-            int[] g = gateOf(m);
-            double a = Math.atan2(g[1], g[0]);
-            int sx = (int) Math.round(Math.cos(a) * (R_OUT - 1));
-            int sz = (int) Math.round(Math.sin(a) * (R_OUT - 1));
-            if (Math.abs(x - sx) <= r && Math.abs(z - sz) <= r) return true;
-        }
-        return false;
-    }
-
-    /** 旧存档兼容：确保所有矿场都从草平台（y=64）向上生成 */
-    private boolean normalizeMinesY() {
-        int[] heights = {5, 6, 7, 8, 9, 10};
-        boolean fixed = false;
-        for (Mine m : plugin.mines.values()) {
-            int h = m.maxY - m.minY + 1;
-            if (h < 3 || h > 32) h = heights[Math.max(0, Math.min(5, m.id - 1))];
-            int wantMin = SURFACE_Y + 1;
-            int wantMax = wantMin + h - 1;
-            if (m.maxY != wantMax || m.minY != wantMin) {
-                m.minY = wantMin;
-                m.maxY = wantMax;
-                fixed = true;
-            }
-        }
-        if (fixed) plugin.persistConfig();
-        return fixed;
-    }
-
-    /** 首次启用、OP 重建或旧布局修正 */
+    /** 首次启用或 OP 重建虚空世界 */
     public void setup(boolean forceRelocate) {
         if (!enabled) return;
         boolean created = ensureWorld();
-        if (created && plugin.getConfig().getBoolean("void-built", false)) {
-            created = false; // 存档已经建好结构，本次只是加载世界，走增量修补，避免覆盖箱子与浮空字
-        }
-        boolean fixedY = false;
         if (created || forceRelocate || !isAllInVoid()) relocateMines();
-        else fixedY = normalizeMinesY();
-        boolean needBuild = created || forceRelocate || fixedY || !plugin.getConfig().getBoolean("void-built", false);
+        boolean needBuild = created || forceRelocate || !plugin.getConfig().getBoolean("void-built", false);
         World w = world();
+        applyMobRules(w); // 每次开服/重建都强制禁生物，并清扫已有漏网生物
+        clearMobs();
         if (!needBuild && w != null && !w.getBlockAt(EXIT_BUTTON).getType().name().endsWith("_BUTTON")) {
-            needBuild = true; // 旧版存档缺中心返回按钮，自动重建结构
+            needBuild = true;
         }
         if (needBuild) {
             buildStructures();
             plugin.getConfig().set("void-built", true);
-            plugin.getConfig().set("void-floor-v2", true);
-            plugin.getConfig().set("void-floating-text-v1", true);
-            plugin.getConfig().set("void-chest-at-barrel-v1", true);
-            plugin.getConfig().set("void-gate-v2", true);
-            plugin.getConfig().set("void-glass-block-v1", true);
-            plugin.getConfig().set("void-fence-gaps-v1", true);
-            plugin.getConfig().set("void-pond-v1", true);
-            plugin.getConfig().set("void-pond-v2", true);
+            plugin.getConfig().set("void-purge-below-v1", true);
             plugin.persistConfig();
-            if (fixedY) {
-                for (Mine m : plugin.mines.values()) plugin.queueReset(m, false, "修正矿场向上生成");
-            }
-        } else {
-            if (!plugin.getConfig().getBoolean("void-floor-v2", false)) {
-                // 旧存档定向修补：铺石砖底板、补中心洞、修倒计时与机器人箱子，不重置正在挖的矿体
-                patchVoidWorld();
-                plugin.getConfig().set("void-floor-v2", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-floating-text-v1", false)) {
-                // 旧存档：去掉木牌，换成纯浮空字倒计时
-                buildTimerSigns();
-                updateTimerSigns();
-                plugin.getConfig().set("void-floating-text-v1", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-chest-at-barrel-v1", false)) {
-                // 旧存档：产出箱搬到木桶前一格，连同箱内矿物与机器人物品一起迁移
-                plugin.shop.relocateBotChests(w);
-                plugin.getConfig().set("void-chest-at-barrel-v1", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-gate-v2", false)) {
-                // 旧存档：外圈高墙封闭 + 门口旁补草方块，不重置矿体与箱子
-                patchGateStructures();
-                plugin.getConfig().set("void-gate-v2", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-gate-v3", false)) {
-                // 旧存档：清理门格残留玻璃板，避免旧版门块卡住入口或留下缝隙
-                patchGateV3();
-                plugin.getConfig().set("void-gate-v3", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-roof-v1", false)) {
-                // 旧存档：给 6 档矿场补实心玻璃顶，防止爬到矿体顶部翻出/被误判离场清空
-                patchRoofs();
-                plugin.getConfig().set("void-roof-v1", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-glass-block-v1", false)) {
-                // 旧存档：所有玻璃板统一换成整块玻璃块（完整碰撞箱，防玩家误以为能从缝里出去）
-                patchGlassBlocks();
-                plugin.getConfig().set("void-glass-block-v1", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-fence-gaps-v1", false)) {
-                // 旧存档：按闭合边界补齐中心平台/草路的玻璃护栏空缺与草路脚下空洞
-                patchFenceGaps();
-                plugin.getConfig().set("void-fence-gaps-v1", true);
-                plugin.persistConfig();
-            }
-            // 旧存档补放中心工具升级台与渔获收购桶（幂等，不覆盖已有商店与箱子）
-            plugin.shop.placeShops(w);
-            if (!plugin.getConfig().getBoolean("void-pond-v1", false)) {
-                // 旧存档：增补中心钓鱼池塘与工具商店钓竿
-                buildPond(w);
-                plugin.shop.ensureFishingRod();
-                plugin.getLogger().info("矿场中心钓鱼池塘已建成：手持钓竿抛竿钓鱼，池塘旁炼药锅卖渔获");
-                plugin.getConfig().set("void-pond-v1", true);
-                plugin.persistConfig();
-            }
-            if (!plugin.getConfig().getBoolean("void-pond-v2", false)) {
-                // 旧存档：池塘扩大加深到可游泳，不影响矿体、箱子与积分
-                patchPondV2(w);
-                plugin.getConfig().set("void-pond-v2", true);
-                plugin.persistConfig();
-            }
+            clearMobs();
         }
-    }
-
-    /** 旧存档补顶：不重置矿体、箱子与浮空字，只在外圈高墙上方铺玻璃盖 */
-    public void patchRoofs() {
-        World w = world();
-        if (w == null) return;
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            buildMineRoof(w, m);
-        }
-        plugin.getLogger().info("矿场虚空世界已补封顶：6 档矿场顶部已用实心玻璃封闭");
-    }
-
-    /** 旧存档加固：把全世界残留的玻璃板全部换成整块玻璃块（完整碰撞箱，消除薄板缝与基岩版穿板） */
-    public void patchGlassBlocks() {
-        World w = world();
-        if (w == null) return;
-        int maxAbs = 0, maxY = WALK_Y + 2;
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            maxAbs = Math.max(maxAbs, Math.max(Math.abs(m.minX - 1), Math.max(Math.abs(m.maxX + 1),
-                    Math.max(Math.abs(m.minZ - 1), Math.abs(m.maxZ + 1)))));
-            maxY = Math.max(maxY, roofY(m));
-        }
-        int changed = 0;
-        for (int x = -maxAbs; x <= maxAbs; x++) {
-            for (int z = -maxAbs; z <= maxAbs; z++) {
-                for (int y = WALK_Y; y <= maxY; y++) {
-                    Block b = w.getBlockAt(x, y, z);
-                    if (b.getType() == Material.GLASS_PANE) {
-                        b.setType(GATE_BLOCK, false);
-                        changed++;
-                    }
-                }
-            }
-        }
-        plugin.getLogger().info("矿场边界已加固：玻璃板全部换成整块玻璃块（共 " + changed + " 格）");
-    }
-
-    /** 清理旧版门口残留玻璃板（箱子保留），新版门块由动态门系统按需生成 */
-    private void patchGateV3() {
-        World w = world();
-        if (w == null) return;
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            for (Location l : gateDoorPositions(m)) {
-                Block b = w.getBlockAt(l);
-                Material t = b.getType();
-                if (t == Material.GLASS_PANE || t == GATE_BLOCK) b.setType(Material.AIR, false);
-            }
-        }
-    }
-
-    /** 旧存档加固：矿场外圈升到矿体高度 +2，脚下补草方块，消除任何可绕出的缝隙 */
-    public void patchGateStructures() {
-        World w = world();
-        if (w == null) return;
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            int bx0 = m.minX - 1, bx1 = m.maxX + 1;
-            int bz0 = m.minZ - 1, bz1 = m.maxZ + 1;
-            int[] g = gateOf(m);
-            int gateX = g[0], gateZ = g[1], side = g[4];
-            int top = fenceTop(m);
-            for (int x = bx0; x <= bx1; x++) {
-                for (int z = bz0; z <= bz1; z++) {
-                    if (x != bx0 && x != bx1 && z != bz0 && z != bz1) continue;
-                    Block foot = w.getBlockAt(x, SURFACE_Y, z);
-                    if (foot.getType().isAir()) foot.setType(Material.GRASS_BLOCK, false);
-                    boolean gate = (side == 0) ? (x == bx0 && Math.abs(z - gateZ) <= 1)
-                            : (side == 1) ? (x == bx1 && Math.abs(z - gateZ) <= 1)
-                            : (side == 2) ? (z == bz0 && Math.abs(x - gateX) <= 1)
-                            : (z == bz1 && Math.abs(x - gateX) <= 1);
-                    if (gate) continue; // 门口 3 格由动态门系统维护，不覆盖箱子与门
-                    boolean corner = (x == bx0 || x == bx1) && (z == bz0 || z == bz1);
-                    Material mat = (corner || (x + z) % 6 == 0) ? Material.SEA_LANTERN : GATE_BLOCK;
-                    for (int y = WALK_Y; y <= top; y++) {
-                        Block b = w.getBlockAt(x, y, z);
-                        Material t = b.getType();
-                        if (t.isAir() || t == Material.GLASS_PANE || t == Material.SEA_LANTERN) {
-                            b.setType(mat, false);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /** 旧存档增量修补：不重建矿体，只补底层石砖、救援落点、倒计时与箱子 */
-    public void patchVoidWorld() {
-        World w = world();
-        if (w == null) return;
-        // 补中心救援点附近的洞
-        w.getBlockAt(EXIT_BLOCK.getBlockX(), SURFACE_Y, EXIT_BLOCK.getBlockZ()).setType(Material.GRASS_BLOCK, false);
-        Block foot = w.getBlockAt(SAFE_POS.getBlockX(), SURFACE_Y, SAFE_POS.getBlockZ());
-        if (foot.getType().isAir()) foot.setType(Material.GRASS_BLOCK, false);
-        // 每档矿场最底下一层铺石砖，禁止挖掘
-        for (Mine m : plugin.mines.values()) {
-            if (!worldName.equals(m.world)) continue;
-            for (int x = m.minX; x <= m.maxX; x++) {
-                for (int z = m.minZ; z <= m.maxZ; z++) {
-                    w.getBlockAt(x, SURFACE_Y, z).setType(Material.STONE_BRICKS, false);
-                }
-            }
-        }
-        // 去掉木牌，改为纯浮空字倒计时
-        buildTimerSigns();
-        updateTimerSigns();
-        // 迁移并放置机器人产出箱子（木桶前一格）
-        plugin.shop.relocateBotChests(w);
-        plugin.shop.placeShops(w);
-        patchGateStructures();
-        plugin.getLogger().info("矿场虚空世界已增量修补：石砖底板 + 安全落点 + 浮空字倒计时 + 机器人产出箱 + 外圈封闭高墙");
     }
 
     public boolean isAllInVoid() {
@@ -998,6 +723,7 @@ public class VoidWorld implements Listener {
             return;
         }
         if (worldName.equals(p.getWorld().getName())) {
+            clearMobs(); // 玩家连同坐骑/宠物进入时立刻清除一切生物
             plugin.shop.markInventoryOnEnter(p); // 给外部世界带入物品打标，与其他插件背包隔离
             plugin.shop.grantWelcome(p); // 首次进入赠送 200 矿场积分
             veilAdmin.put(p.getUniqueId(), plugin.isAdmin(p));
@@ -1012,6 +738,7 @@ public class VoidWorld implements Listener {
         if (!enabled) return;
         Player p = e.getPlayer();
         if (worldName.equals(p.getWorld().getName())) {
+            clearMobs();
             plugin.shop.markInventoryOnEnter(p);
             plugin.shop.grantWelcome(p);
             veilAdmin.put(p.getUniqueId(), plugin.isAdmin(p));
@@ -1019,9 +746,25 @@ public class VoidWorld implements Listener {
         }
     }
 
-    // ==================== 非 OP 草地以下视觉遮蔽 ====================
+    // ==================== 草地层以下放置限制与非 OP 视觉遮蔽 ====================
 
-    /** 玩家新收到区块时，非 OP 立刻把该区块草地以下方块显示为空气 */
+    /** 非 OP 禁止在草地以下放方块；OP 可自由放置（并对非 OP 客户端继续保持隐藏） */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBelowPlace(org.bukkit.event.block.BlockPlaceEvent e) {
+        if (!enabled) return;
+        Block b = e.getBlockPlaced();
+        if (b == null || !worldName.equals(b.getWorld().getName())) return;
+        if (b.getY() < PURGE_MIN_Y || b.getY() > PURGE_MAX_Y) return;
+        if (b.getY() >= POND_FLOOR_Y && inPondXZ(b.getX(), b.getZ())) return;
+        if (!plugin.isAdmin(e.getPlayer())) {
+            e.setCancelled(true);
+            e.getPlayer().sendMessage(plugin.TAG + ChatColor.YELLOW + "草地层以下已物理清空，仅 OP 可放置方块");
+            return;
+        }
+        hideBelowForOthers(b);
+    }
+
+    /** 玩家新收到区块时，非 OP 把该区块草地以下方块显示为空气（只隐藏 OP 新放的方块） */
     @EventHandler(priority = EventPriority.MONITOR)
     public void onChunkLoad(PlayerChunkLoadEvent e) {
         if (!enabled) return;
@@ -1034,15 +777,17 @@ public class VoidWorld implements Listener {
     /** 对单个客户端隐藏/恢复区块内草地以下方块（仅发视觉包，服务端方块不变） */
     private void veilChunk(Player p, Chunk c, boolean hide) {
         if (!p.isOnline() || !worldName.equals(p.getWorld().getName())) return;
-        World w = p.getWorld();
         int bx = c.getX() << 4, bz = c.getZ() << 4;
         Map<Position, BlockData> changes = new HashMap<>();
-        for (int x = bx; x < bx + 16; x++) {
-            for (int z = bz; z < bz + 16; z++) {
-                for (int y = VEIL_MIN_Y; y <= VEIL_MAX_Y; y++) {
-                    // 池塘水体、池壁与池底对非 OP 保持可见，保证能正常下水游泳
-                    if (y >= POND_FLOOR_Y && inPondXZ(x, z)) continue;
-                    BlockData real = w.getBlockAt(x, y, z).getBlockData();
+        for (int lx = 0; lx < 16; lx++) {
+            int x = bx + lx;
+            boolean pondX = x >= POND_X0 && x <= POND_X1;
+            for (int lz = 0; lz < 16; lz++) {
+                int z = bz + lz;
+                boolean pond = pondX && inPondXZ(x, z);
+                for (int y = PURGE_MIN_Y; y <= PURGE_MAX_Y; y++) {
+                    if (pond && y >= POND_FLOOR_Y) continue; // 池塘水体/池壁/池底对所有人可见
+                    BlockData real = c.getBlock(lx, y, lz).getBlockData();
                     if (real.getMaterial().isAir()) continue;
                     changes.put(Position.block(x, y, z), hide ? AIR_DATA : real);
                 }
@@ -1067,7 +812,7 @@ public class VoidWorld implements Listener {
                     continue;
                 }
                 boolean hideNow = !plugin.isAdmin(pl);
-                for (int n = 0; n < 4 && !en.getValue().isEmpty(); n++) {
+                for (int n = 0; n < 2 && !en.getValue().isEmpty(); n++) {
                     veilChunk(pl, en.getValue().poll(), hideNow);
                     any = true;
                 }
@@ -1080,26 +825,16 @@ public class VoidWorld implements Listener {
         }, 1L, 1L).getTaskId();
     }
 
-    /** OP 在草地以下改动方块后，同步给附近非 OP 客户端继续保持隐藏 */
+    /** OP 在草地以下放置方块后，同步给附近非 OP 客户端继续保持隐藏 */
     private void hideBelowForOthers(Block b) {
         if (!enabled || b == null || !worldName.equals(b.getWorld().getName())) return;
-        if (b.getY() < VEIL_MIN_Y || b.getY() > VEIL_MAX_Y) return;
+        if (b.getY() < PURGE_MIN_Y || b.getY() > PURGE_MAX_Y) return;
         if (b.getY() >= POND_FLOOR_Y && inPondXZ(b.getX(), b.getZ())) return;
         for (Player q : Bukkit.getOnlinePlayers()) {
             if (plugin.isAdmin(q) || !worldName.equals(q.getWorld().getName())) continue;
             if (q.getLocation().distanceSquared(b.getLocation()) > 1024) continue;
             q.sendBlockChange(b.getLocation(), AIR_DATA);
         }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onBelowPlace(org.bukkit.event.block.BlockPlaceEvent e) {
-        hideBelowForOthers(e.getBlockPlaced());
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onBelowBreak(org.bukkit.event.block.BlockBreakEvent e) {
-        hideBelowForOthers(e.getBlock());
     }
 
     @EventHandler
@@ -1363,7 +1098,7 @@ public class VoidWorld implements Listener {
         }
     }
 
-    /** 点矿场门口按钮离开矿场 / 点中心按钮返回主世界（兼容旧版出口箱子） */
+    /** 点矿场门口按钮离开矿场 / 点中心按钮返回主世界 */
     @EventHandler
     public void onExitClick(PlayerInteractEvent e) {
         if (!enabled || e.getClickedBlock() == null) return;
@@ -1384,20 +1119,40 @@ public class VoidWorld implements Listener {
         }
         boolean centerButton = b.getX() == EXIT_BUTTON.getBlockX() && b.getY() == EXIT_BUTTON.getBlockY()
                 && b.getZ() == EXIT_BUTTON.getBlockZ() && b.getType().name().endsWith("_BUTTON");
-        boolean oldChest = b.getX() == EXIT_BLOCK.getBlockX() && b.getY() == SURFACE_Y
-                && b.getZ() == EXIT_BLOCK.getBlockZ() && b.getType() == Material.ENDER_CHEST;
-        if (!centerButton && !oldChest) return;
+        if (!centerButton) return;
         e.setCancelled(true);
         exit(e.getPlayer());
     }
 
-    /** 虚空世界彻底禁怪 / 禁用一切生物生成（Java 与基岩版通用） */
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    /** 虚空世界彻底禁怪 / 禁用一切生物自然生成（蝙蝠、怪物、动物、村民、水生生物等，Java 与基岩版通用） */
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onCreatureSpawn(CreatureSpawnEvent e) {
         if (!enabled) return;
         if (!worldName.equals(e.getLocation().getWorld().getName())) return;
-        if (spawningTimerText) return; // 本插件浮空倒计时字，不算刷怪
+        if (spawningTimerText && e.getEntityType() == EntityType.ARMOR_STAND) return; // 本插件浮空倒计时字
         e.setCancelled(true);
+    }
+
+    /** 兜底拦截所有生物实体生成：覆盖外部插件刷怪、刷怪蛋、/summon、骑乘/传送带入等 */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onAnyEntitySpawn(EntitySpawnEvent e) {
+        if (!enabled) return;
+        if (!worldName.equals(e.getLocation().getWorld().getName())) return;
+        if (!isForbiddenMob(e.getEntity())) return;
+        e.setCancelled(true);
+    }
+
+    /** 禁止在矿场使用刷怪蛋与刷怪笼，避免白白消耗物品 */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onSpawnEggUse(PlayerInteractEvent e) {
+        if (!enabled) return;
+        if (e.getAction() != Action.RIGHT_CLICK_BLOCK && e.getAction() != Action.RIGHT_CLICK_AIR) return;
+        if (!worldName.equals(e.getPlayer().getWorld().getName())) return;
+        Material m = e.getMaterial();
+        if (m != null && (m.name().endsWith("SPAWN_EGG") || m == Material.SPAWNER)) {
+            e.setCancelled(true);
+            e.getPlayer().sendMessage(plugin.TAG + ChatColor.RED + "矿场世界禁止一切生物，不能使用刷怪蛋或刷怪笼");
+        }
     }
 
     /** 走出矿场边界 / 掉入虚空：清空非商店物品；矿场内锁定期间一律只能点门口按钮出去 */
@@ -1493,9 +1248,6 @@ public class VoidWorld implements Listener {
             if (last == null || now - last > 2000L) {
                 lastRescue.put(p.getUniqueId(), now);
                 World w = p.getWorld();
-                // 确保安全落脚点脚下有实心草方块，避免旧存档缺块导致反复掉落刷屏
-                Block foot = w.getBlockAt(SAFE_POS.getBlockX(), SURFACE_Y, SAFE_POS.getBlockZ());
-                if (foot.getType().isAir()) foot.setType(Material.GRASS_BLOCK, false);
                 p.setVelocity(new Vector(0, 0, 0));
                 p.setFallDistance(0);
                 p.teleport(new Location(w, SAFE_POS.getX(), SAFE_POS.getY(), SAFE_POS.getZ()));

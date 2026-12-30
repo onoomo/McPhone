@@ -193,16 +193,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         voidWorld.save(vw);
         shield.save(vw.createSection("isolation"));
         y.set("void-built", getConfig().getBoolean("void-built", false));
-        y.set("void-floor-v2", getConfig().getBoolean("void-floor-v2", false));
-        y.set("void-floating-text-v1", getConfig().getBoolean("void-floating-text-v1", false));
-        y.set("void-chest-at-barrel-v1", getConfig().getBoolean("void-chest-at-barrel-v1", false));
-        y.set("void-gate-v2", getConfig().getBoolean("void-gate-v2", false));
-        y.set("void-gate-v3", getConfig().getBoolean("void-gate-v3", false));
-        y.set("void-roof-v1", getConfig().getBoolean("void-roof-v1", false));
-        y.set("void-glass-block-v1", getConfig().getBoolean("void-glass-block-v1", false));
-        y.set("void-fence-gaps-v1", getConfig().getBoolean("void-fence-gaps-v1", false));
-        y.set("void-pond-v1", getConfig().getBoolean("void-pond-v1", false));
-        y.set("void-pond-v2", getConfig().getBoolean("void-pond-v2", false));
+        y.set("void-purge-below-v1", getConfig().getBoolean("void-purge-below-v1", false));
         ConfigurationSection sh = y.createSection("shop");
         shop.save(sh);
         ConfigurationSection bt = y.createSection("bots");
@@ -250,6 +241,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
             }
         }
         bots.tick();
+        voidWorld.clearMobs(); // 每秒清扫漏网生物（蝙蝠、动物、怪物、坐骑宠物等）
         voidWorld.updateTimerSigns();
         voidWorld.updateGates();
     }
@@ -471,6 +463,16 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
             for (Mine m : mines.values()) queueReset(m, false, "重建虚空世界");
             s.sendMessage(TAG + ChatColor.GREEN + "已重建虚空世界 " + voidWorld.worldName
                     + "（中心返回按钮 + 6 条草路倒计时 + 6 档边界 + 矿场内商店）并重新布矿");
+            return true;
+        }
+        if (sub.equals("purge")) {
+            if (!isAdmin(s)) { s.sendMessage(TAG + ChatColor.RED + "需要 OP 权限"); return true; }
+            if (!voidWorld.enabled) { s.sendMessage(TAG + ChatColor.YELLOW + "虚空世界已在 config.yml 关闭"); return true; }
+            int n = voidWorld.purgeBelowSurface();
+            getConfig().set("void-purge-below-v1", true);
+            persistConfig();
+            s.sendMessage(TAG + ChatColor.GREEN + "草地层以下已物理清空 " + n + " 格方块"
+                    + ChatColor.GRAY + "（仅保留中心池塘结构，非 OP 禁止在下方放方块）");
             return true;
         }
         if (sub.equals("guide")) {
@@ -802,6 +804,7 @@ public class RandomMinePaper extends JavaPlugin implements Listener, TabComplete
         s.sendMessage(ChatColor.YELLOW + "/rmine shop score [矿物 积分] | shop build set <物品> <数量> <积分> | shop tool set <工具> <数量> <积分> | shop fish [set 渔获 积分] | shop rod | shop upgrade [rod] | shop list" + ChatColor.GRAY + " 商店管理");
         s.sendMessage(ChatColor.YELLOW + "/rmine points" + ChatColor.GRAY + " 查看积分；矿场内部入口两侧两座商店（矿物换积分 / 积分换物品）可直接点开");
         s.sendMessage(ChatColor.YELLOW + "/rmine void" + ChatColor.GRAY + " OP 重建虚空世界并重新布局 6 档");
+        s.sendMessage(ChatColor.YELLOW + "/rmine purge" + ChatColor.GRAY + " OP 立即物理清空草地层以下所有方块（保留池塘）");
         s.sendMessage(ChatColor.YELLOW + "/rmine auto | toggle <1-6> | reload" + ChatColor.GRAY + " 全局定时开关 / 启停档位 / 重载");
     }
 

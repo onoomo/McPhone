@@ -201,7 +201,8 @@ public class IsolationShield implements Listener {
     public void onEntitySpawn(EntitySpawnEvent e) {
         if (!active() || !inVoid(e.getLocation())) return;
         EntityType t = e.getEntityType();
-        if (t == EntityType.PLAYER || t == EntityType.ITEM || t == EntityType.EXPERIENCE_ORB) return;
+        if (t == EntityType.PLAYER || t == EntityType.ITEM || t == EntityType.EXPERIENCE_ORB
+                || t == EntityType.FISHING_BOBBER) return; // 钓鱼浮标不是生物
         if (plugin.voidWorld.isSpawningTimerText()) return; // 本插件浮空倒计时字
         e.setCancelled(true);
     }

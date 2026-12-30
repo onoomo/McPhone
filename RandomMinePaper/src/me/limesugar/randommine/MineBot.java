@@ -469,12 +469,9 @@ public class MineBot implements Listener {
         inv.setItem(20, item(Material.DIAMOND_ORE, ChatColor.AQUA + "累计挖矿 " + r.mined + " 格",
                 ChatColor.GRAY + "只挖所属矿场范围内的矿物",
                 ChatColor.YELLOW + "挖到的矿物自动存进该档入口内的箱子"));
-        inv.setItem(22, r.pending > 0
-                ? item(Material.EMERALD, ChatColor.GREEN + "领取旧存档 " + fmt(r.pending) + " 积分",
-                        ChatColor.GRAY + "新产出已改为直接进箱子，这是旧版结余")
-                : item(Material.CHEST, ChatColor.GOLD + "产出在矿场箱子中",
-                        ChatColor.GRAY + "入口正内侧第一格的箱子，打开取走矿物",
-                        ChatColor.GRAY + "箱子满时机器人暂停，取走后继续挖"));
+        inv.setItem(22, item(Material.CHEST, ChatColor.GOLD + "产出在矿场箱子中",
+                ChatColor.GRAY + "入口正内侧第一格的箱子，打开取走矿物",
+                ChatColor.GRAY + "箱子满时机器人暂停，取走后继续挖"));
         if (r.level < MAX_LEVEL) {
             double cost = PRICE[r.level] - PRICE[r.level - 1];
             inv.setItem(24, item(Material.GOLD_BLOCK, ChatColor.GOLD + "升级到 Lv." + (r.level + 1),

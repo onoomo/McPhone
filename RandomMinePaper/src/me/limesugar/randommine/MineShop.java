@@ -351,11 +351,7 @@ public class MineShop implements Listener {
             for (String key : ps.getKeys(false)) {
                 Material m = Material.matchMaterial(key.toUpperCase(Locale.ROOT));
                 if (m == null) continue;
-                // 兼容旧存档：矿石方块定价自动映射到对应矿物
-                Material mineral = Mine.toMineral(m);
-                if (mineral != null && Mine.ALL_MINERALS.contains(mineral)) {
-                    orePrices.put(mineral, ps.getDouble(key));
-                } else if (Mine.ALL_MINERALS.contains(m)) {
+                if (Mine.ALL_MINERALS.contains(m)) {
                     orePrices.put(m, ps.getDouble(key));
                 }
             }
@@ -483,27 +479,6 @@ public class MineShop implements Listener {
         return new Location(w, barrel.getBlockX() - g[2], VoidWorld.WALK_Y, barrel.getBlockZ() - g[3]);
     }
 
-    /** 旧存档迁移：把旧版「入口正内侧第一格」的箱子连同库存搬到木桶前一格，不丢矿物与机器人 */
-    public void relocateBotChests(World w) {
-        if (w == null) return;
-        for (Mine m : plugin.mines.values()) {
-            if (!m.world.equals(w.getName())) continue;
-            int[] g = plugin.voidWorld.gateOf(m);
-            Location oldLoc = new Location(w, g[0] + g[2], VoidWorld.WALK_Y, g[1] + g[3]);
-            Location newLoc = botChestPos(m);
-            if (newLoc == null || oldLoc.getBlockX() == newLoc.getBlockX()
-                    && oldLoc.getBlockZ() == newLoc.getBlockZ()) continue;
-            Block ob = w.getBlockAt(oldLoc), nb = w.getBlockAt(newLoc);
-            if (ob.getType() == BOT_CHEST && nb.getType() != BOT_CHEST) {
-                ItemStack[] items = (ob.getState() instanceof Chest oc)
-                        ? oc.getInventory().getContents() : new ItemStack[0];
-                ob.setType(Material.AIR, false);
-                nb.setType(BOT_CHEST, false);
-                if (nb.getState() instanceof Chest nc) nc.getInventory().setContents(items);
-            }
-        }
-    }
-
     public boolean isBotChest(Location l) {
         if (l == null || l.getWorld() == null || l.getBlock().getType() != BOT_CHEST) return false;
         for (Mine m : plugin.mines.values()) {
@@ -535,14 +510,6 @@ public class MineShop implements Listener {
         // 中心钓鱼池塘旁渔获收购桶
         w.getBlockAt(CENTER_FISH_SHOP.getBlockX(), CENTER_FISH_SHOP.getBlockY(),
                 CENTER_FISH_SHOP.getBlockZ()).setType(FISH_BLOCK, false);
-    }
-
-    /** 旧存档兼容：确保工具商店上架钓竿，否则玩家买不到钓竿 */
-    public void ensureFishingRod() {
-        if (!toolItems.containsKey(Material.FISHING_ROD)) {
-            addTool(Material.FISHING_ROD, 1, 50);
-            plugin.persistShop();
-        }
     }
 
     private boolean worldNameMatches(World w, Location l) {
